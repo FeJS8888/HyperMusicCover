@@ -2193,9 +2193,12 @@ internal class MiniPlayerController(
         // region does and a finger put there is unlocking either way (#66).
         val foot = if (fodLiftPx > 0.5f) (xy[1] + view.height + dp(FOD_MARGIN_DP)).toFloat()
             else host.height.toFloat()
+        // On an unlifted row, the upper part of the sensor can sit just above the pill's
+        // hit margin. Only the fingerprint window's confirmed upward pull uses that strip.
+        val inRowY = (y >= xy[1] - 36f * d && y < foot) || (fromSensor && fodLiftPx <= 0.5f
+            && MiniPlayerRuntime.fingerprintArea(context)?.contains(x.toInt(), y.toInt()) == true)
         val inside = x >= minOf(lx, xy[0].toFloat()) && x < maxOf(rx, xy[0] + view.width.toFloat())
-            && y >= xy[1] - 36f * d && y < foot
-            && (fromSensor || fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true)
+            && inRowY && (fromSensor || fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true)
         // The small island first: the camera's button (its shortcut_view_right_layout above
         // all) reaches well past its disc, over the small island's right half. Asked second, a
         // tap there was the camera's - and opened it (filmed 2026-09-25). Taken here, the whole

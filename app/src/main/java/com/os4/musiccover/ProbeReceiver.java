@@ -866,6 +866,8 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
             Diagnostics.dumpGeom();
         } else if ("ink".equals(op)) {
             Diagnostics.dumpInk();
+        } else if ("islandtouch".equals(op)) {
+            setResultData(MiniPlayerRuntime.touchTrace());
         } else if ("mini".equals(op)) {
             // To a file, with only its head in the reply: the whole of it - every
             // ring of traces - outgrew what a broadcast's result can carry, the

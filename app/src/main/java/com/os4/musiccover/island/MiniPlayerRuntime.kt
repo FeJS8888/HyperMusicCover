@@ -1266,7 +1266,9 @@ object MiniPlayerRuntime {
             // A morph still moving on its own is taken hold of where it is: a pull, a let-go and
             // a pull again, as often as the finger likes - it used to shut touches off until it
             // had settled, and a finger landing on it meanwhile went to swipe-to-unlock.
-            val catcher = if (sensorTarget != null) null else live().firstOrNull { it.catchableAt(ev.rawX, ev.rawY) }
+            val catcher = live().firstOrNull {
+                (sensorTarget == null || it.pill() === sensorTarget) && it.catchableAt(ev.rawX, ev.rawY)
+            }
             routed = catcher?.pill()?.let(::WeakReference)
             if (catcher != null && routed != null) {
                 if (catchDrag(catcher, ev)) {
@@ -1469,14 +1471,13 @@ object MiniPlayerRuntime {
 
     // gxzw_touch is a separate window. Observe only its one-finger upward drag on a visible
     // island; a tap or stationary press never sends DOWN to a pill button or to the shade.
-    private class SensorPull(val target: MiniPlayerView, val start: Long, val x: Float,
-                             val y: Float, val slop: Int) {
-        var dragging = false
+    private class SensorPull(val start: Long, val x: Float, val y: Float, val slop: Int) {
+        var target: MiniPlayerView? = null
         var lastX = x
         var lastY = y
-        fun send(action: Int, at: Long, x: Float, y: Float): Boolean {
+        fun send(to: MiniPlayerView, action: Int, at: Long, x: Float, y: Float): Boolean {
             val copy = MotionEvent.obtain(start, at, action, x, y, 0)
-            return try { routeTouch(copy, target) } finally { copy.recycle() }
+            return try { routeTouch(copy, to) } finally { copy.recycle() }
         }
     }
     private var sensorPull: SensorPull? = null
@@ -1484,53 +1485,81 @@ object MiniPlayerRuntime {
     private fun finishSensorPull(cancel: Boolean) {
         val p = sensorPull ?: return
         sensorPull = null
-        if (cancel && p.dragging && routed?.get() === p.target)
-            p.send(MotionEvent.ACTION_CANCEL, android.os.SystemClock.uptimeMillis(), p.lastX, p.lastY)
+        val to = p.target ?: return
+        if (cancel && routed?.get() === to)
+            p.send(to, MotionEvent.ACTION_CANCEL, android.os.SystemClock.uptimeMillis(), p.lastX, p.lastY)
     }
 
     private fun sensorScene() = Main.screenOnCached() && Main.keyguardShowing() &&
         !MiniPlayerScene.keyguardGoingAway && !MiniPlayerScene.aodActive &&
         !Main.bouncerUp() && !Main.miniPlayerControlCenterUp()
 
-    private fun sensorTarget(x: Float, y: Float) = live().firstNotNullOfOrNull {
-        it.touchTarget(x, y, fromSensor = true)
-    }?.takeIf { it.isShown && (!MediaCard.cardRectContains(x, y) || pillRestContains(x, y)) }
+    private fun sensorTarget(x: Float, y: Float): MiniPlayerView? {
+        val owners = live()
+        // Like a pull received at the shade window, a pull on a moving pill can catch it.
+        owners.firstOrNull { it.catchableAt(x, y) }?.pill()?.let { return it }
+        if (MediaCard.cardRectContains(x, y) && !pillRestContains(x, y)) return null
+        return owners.firstNotNullOfOrNull { it.touchTarget(x, y, fromSensor = true)?.takeIf { v -> v.isShown } }
+    }
 
     private fun observeSensorTouch(icon: Any, ev: MotionEvent) {
         val action = ev.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
             finishSensorPull(cancel = true)
-            if (ev.pointerCount != 1 || !sensorScene() ||
+            if (ev.pointerCount != 1 || !Main.keyguardShowing() ||
                 Xp.getObjectField(icon, "mKeyguardAuthen") != true ||
                 Xp.getObjectField(icon, "mDozing") != false) return
-            val target = sensorTarget(ev.rawX, ev.rawY) ?: return
-            sensorPull = SensorPull(target, ev.downTime, ev.rawX, ev.rawY,
-                ViewConfiguration.get(target.context).scaledTouchSlop)
+            // A lit fingerprint window can get DOWN before the island has finished waking.
+            // Check the full scene before forwarding a motion, not just at initial contact.
+            sensorPull = SensorPull(ev.downTime, ev.rawX, ev.rawY,
+                ViewConfiguration.get((icon as View).context).scaledTouchSlop)
             return
         }
         val p = sensorPull ?: return
-        if (action == MotionEvent.ACTION_CANCEL || ev.pointerCount != 1 ||
-            action == MotionEvent.ACTION_POINTER_UP || ev.downTime != p.start ||
-            !p.target.isAttachedToWindow || !sensorScene()) {
+        if ((action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) ||
+            ev.flags and MotionEvent.FLAG_CANCELED != 0 || ev.pointerCount != 1 ||
+            ev.downTime != p.start || p.target?.isAttachedToWindow == false) {
             finishSensorPull(cancel = true)
             return
         }
-        p.lastX = ev.rawX
-        p.lastY = ev.rawY
-        if (!p.dragging) {
-            if (action != MotionEvent.ACTION_MOVE) { finishSensorPull(false); return }
-            val dx = p.lastX - p.x
-            val dy = p.lastY - p.y
-            if (kotlin.math.hypot(dx, dy) <= p.slop) return
-            if (-dy <= abs(dx) || sensorTarget(p.x, p.y) !== p.target ||
-                !p.send(MotionEvent.ACTION_DOWN, p.start, p.x, p.y)) {
-                finishSensorPull(false)
+        if (!sensorScene()) {
+            if (p.target != null || action == MotionEvent.ACTION_UP || !Main.keyguardShowing()) {
+                noteTouch("sensor pull: lock screen unavailable")
+                finishSensorPull(cancel = true)
+            }
+            return
+        }
+        val x = ev.rawX
+        val y = ev.rawY
+        var to = p.target
+        if (to == null) {
+            // The first sample outside slop may be thumb roll. Keep the origin until release:
+            // only the eventual upward displacement can claim an island (never a sideways tap).
+            if (p.y - y <= maxOf(p.slop.toFloat(), abs(x - p.x))) {
+                if (action == MotionEvent.ACTION_UP) finishSensorPull(false)
                 return
             }
-            p.dragging = true
+            to = sensorTarget(p.x, p.y)
+            if (to == null || !p.send(to, MotionEvent.ACTION_DOWN, p.start, p.x, p.y)) {
+                // The row may still be settling. Retry the same origin on the next sample.
+                if (action == MotionEvent.ACTION_UP) {
+                    noteTouch("sensor up: no island at origin")
+                    finishSensorPull(false)
+                }
+                return
+            }
+            p.target = to
             noteTouch("sensor pull up")
         }
-        if (routed?.get() === p.target) p.send(action, ev.eventTime, p.lastX, p.lastY)
+        if (routed?.get() === to) {
+            // A fast flick may carry its only threshold-crossing position in UP. The drag
+            // engine starts and updates on MOVE, then makes its usual release decision on UP.
+            if (action == MotionEvent.ACTION_UP && (x != p.lastX || y != p.lastY))
+                p.send(to, MotionEvent.ACTION_MOVE, ev.eventTime, x, y)
+            p.send(to, action, ev.eventTime, x, y)
+        }
+        p.lastX = x
+        p.lastY = y
         if (action == MotionEvent.ACTION_UP) finishSensorPull(false)
     }
 
@@ -1824,6 +1853,8 @@ object MiniPlayerRuntime {
     /** The last touches the row saw and what it made of them, for `op mini`. */
     private val touchLog = ArrayDeque<String>()
 
+    @JvmStatic fun touchTrace() = synchronized(touchLog) { touchLog.joinToString(" ; ") }
+
     @JvmStatic fun noteTouch(what: String) {
         synchronized(touchLog) {
             touchLog.addLast("${android.os.SystemClock.uptimeMillis() % 100000} $what")
@@ -1903,7 +1934,7 @@ object MiniPlayerRuntime {
             " || material=$islandKey gen=$materialGeneration " +
             "${IslandMaterial.describe()} " +
             "aod=${MiniPlayerScene.aodActive} ${describeAodDim()} ${describeMatLog()} ${describeDressCount()} || ${LockIslands.describe()} || touches: " +
-            synchronized(touchLog) { touchLog.joinToString(" ; ") })
+            touchTrace())
         synchronized(controllers) { controllers.values.toList() }.forEach { held ->
             sb.append(" || ").append(held.controller.describe())
             sb.append(" || torch:")
