@@ -349,12 +349,14 @@ internal class MiniPlayerView(context: Context) : FrameLayout(context) {
         if (yieldTouches && event.actionMasked == MotionEvent.ACTION_DOWN) false
         else super.dispatchTouchEvent(event)
 
+    fun openBody() { if (acceptsTouch() && !yieldTouches) onOpenCard?.invoke() }
+
     override fun onTouchEvent(event: MotionEvent): Boolean { android.os.Trace.beginSection("MC pillTouch"); try {
         if (!acceptsTouch()) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> tracking = true
             MotionEvent.ACTION_UP -> {
-                if (tracking) onOpenCard?.invoke()
+                if (tracking) openBody()
                 tracking = false
             }
             MotionEvent.ACTION_CANCEL -> tracking = false

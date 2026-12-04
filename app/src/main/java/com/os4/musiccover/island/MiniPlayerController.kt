@@ -2222,6 +2222,16 @@ internal class MiniPlayerController(
         return view
     }
 
+    /** Only an island that actually overlaps the sensor shares stationary fingerprint touches.
+     * The larger swipe corridor below a lifted island remains swipe-only. */
+    fun sensorPressHit(x: Float, y: Float): Boolean {
+        if (smallIslandAt(x, y) || pillRestContains(x, y)) return true
+        val fod = MiniPlayerRuntime.fingerprintArea(context) ?: return false
+        val box = player?.restBoxOnScreen() ?: return false
+        return fod.contains(x.toInt(), y.toInt()) && box.x < fod.right && box.x + box.w > fod.left &&
+            box.y < fod.bottom && box.y + box.h > fod.top
+    }
+
     /** The actual resting pill bounds, without the generous swipe-to-unlock touch margin. */
     fun pillRestContains(x: Float, y: Float): Boolean {
         val view = player ?: return false

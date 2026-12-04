@@ -1469,10 +1469,13 @@ object MiniPlayerRuntime {
         return true
     } finally { android.os.Trace.endSection() } }
 
-    // gxzw_touch is a separate window. Observe only its one-finger upward drag on a visible
-    // island; a tap or stationary press never sends DOWN to a pill button or to the shade.
+    // gxzw_touch keeps its original event stream. Stationary contacts on an overlapping
+    // island and upward pulls in its swipe corridor also reach the island.
     private class SensorPull(val start: Long, val x: Float, val y: Float, val slop: Int) {
         var target: MiniPlayerView? = null
+        var pressOwner: MiniPlayerController? = null
+        var pressSmall = false
+        var mayPress = true
         var lastX = x
         var lastY = y
         fun send(to: MiniPlayerView, action: Int, at: Long, x: Float, y: Float): Boolean {
@@ -1482,9 +1485,53 @@ object MiniPlayerRuntime {
     }
     private var sensorPull: SensorPull? = null
 
+    private fun releaseSensorPress(p: SensorPull) {
+        Main.main().removeCallbacks(sensorHold)
+        p.pressOwner?.press(if (p.pressSmall) PRESS_SMALL else PRESS_PILL, false)
+        p.pressOwner = null
+    }
+
+    private fun armSensorPress(p: SensorPull) {
+        if (!p.mayPress || p.pressOwner != null || !sensorScene()) return
+        val target = sensorTarget(p.x, p.y) ?: return
+        val owner = live().firstOrNull { it.pill() === target } ?: return
+        if (!owner.sensorPressHit(p.x, p.y) || !target.isShown || !target.acceptsTouch() || target.yieldTouches) return
+        p.pressOwner = owner
+        p.pressSmall = owner.smallIslandAt(p.x, p.y)
+        owner.press(if (p.pressSmall) PRESS_SMALL else PRESS_PILL, true)
+        Main.main().postAtTime(sensorHold, p.start + ViewConfiguration.getLongPressTimeout())
+    }
+
+    private val sensorHold = Runnable { sensorPull?.let { activateSensorPress(it, true) } }
+
+    private fun activateSensorPress(p: SensorPull, held: Boolean) {
+        val owner = p.pressOwner ?: return
+        val target = owner.pill()
+        val small = p.pressSmall
+        finishSensorPull(false) // Disarm before invoking a callback that can replace the island.
+        if (target == null || !sensorScene() || !target.isShown || !target.acceptsTouch() ||
+            target.yieldTouches || sensorTarget(p.x, p.y) !== target || !owner.sensorPressHit(p.x, p.y) ||
+            owner.smallIslandAt(p.x, p.y) != small) return
+        noteTouch("sensor ${if (held) "hold" else "tap"} small=$small")
+        when {
+            owner.exchangeRunning() -> owner.tapDuringExchange(small)
+            small -> owner.selectSmallIsland()
+            held || !owner.pillRestContains(p.x, p.y) -> target.openBody()
+            else -> {
+                // The play button, artwork and island body retain their ordinary click targets.
+                val tap = MotionEvent.obtain(p.start, p.start, MotionEvent.ACTION_DOWN, p.x, p.y, 0)
+                try {
+                    dispatchTo(target, tap, MotionEvent.ACTION_DOWN)
+                    dispatchTo(target, tap, MotionEvent.ACTION_UP)
+                } finally { tap.recycle() }
+            }
+        }
+    }
+
     private fun finishSensorPull(cancel: Boolean) {
         val p = sensorPull ?: return
         sensorPull = null
+        releaseSensorPress(p)
         val to = p.target ?: return
         if (cancel && routed?.get() === to)
             p.send(to, MotionEvent.ACTION_CANCEL, android.os.SystemClock.uptimeMillis(), p.lastX, p.lastY)
@@ -1511,8 +1558,11 @@ object MiniPlayerRuntime {
                 Xp.getObjectField(icon, "mDozing") != false) return
             // A lit fingerprint window can get DOWN before the island has finished waking.
             // Check the full scene before forwarding a motion, not just at initial contact.
-            sensorPull = SensorPull(ev.downTime, ev.rawX, ev.rawY,
-                ViewConfiguration.get((icon as View).context).scaledTouchSlop)
+            SensorPull(ev.downTime, ev.rawX, ev.rawY,
+                ViewConfiguration.get((icon as View).context).scaledTouchSlop).also {
+                sensorPull = it
+                armSensorPress(it)
+            }
             return
         }
         val p = sensorPull ?: return
@@ -1523,6 +1573,7 @@ object MiniPlayerRuntime {
             return
         }
         if (!sensorScene()) {
+            if (p.pressOwner != null) { releaseSensorPress(p); p.mayPress = false }
             if (p.target != null || action == MotionEvent.ACTION_UP || !Main.keyguardShowing()) {
                 noteTouch("sensor pull: lock screen unavailable")
                 finishSensorPull(cancel = true)
@@ -1531,6 +1582,22 @@ object MiniPlayerRuntime {
         }
         val x = ev.rawX
         val y = ev.rawY
+        if (p.mayPress) {
+            val moved = kotlin.math.hypot(x - p.x, y - p.y) > p.slop || (0 until ev.historySize).any {
+                kotlin.math.hypot(ev.getHistoricalX(it) + ev.rawX - ev.x - p.x,
+                    ev.getHistoricalY(it) + ev.rawY - ev.y - p.y) > p.slop
+            }
+            if (moved) {
+                releaseSensorPress(p)
+                p.mayPress = false
+            } else {
+                armSensorPress(p)
+                if (action == MotionEvent.ACTION_UP && p.pressOwner != null) {
+                    activateSensorPress(p, ev.eventTime - p.start >= ViewConfiguration.getLongPressTimeout())
+                    return
+                }
+            }
+        }
         var to = p.target
         if (to == null) {
             // The first sample outside slop may be thumb roll. Keep the origin until release:
