@@ -6,10 +6,12 @@ import java.util.List;
 import com.os4.musiccover.immersive.ImmersiveHost;
 import android.content.Context;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
 
 /**
  * Gestures on the lock screen: the two-finger tap that swaps the cover and the lyrics, and the
- * two-finger long press on the media card that toggles the cover, with the trail it keeps for
+ * single-finger long press on the media card that toggles the cover, with the trail it keeps for
  * `op mini`.
  *
  * Carved out of Main as it was (2026-10-14, after ClockViews): every member moved whole with its
@@ -23,9 +25,6 @@ public final class LockTaps {
     static long sTwoDownAt;
 
     static float sTwoX0, sTwoY0, sTwoX1, sTwoY1;
-
-    /** Both fingers started on the live song card, the only place a cover long press can act. */
-    static boolean sTwoOnCard;
 
     /** Keeps the card's one-finger collapse recognizer out of a two-finger gesture stream. */
     static boolean sTwoGesture;
@@ -44,13 +43,8 @@ public final class LockTaps {
     static int sTwoMaxPointers;
 
     /**
-     * A quick two-finger tap toggles lyrics; holding both fingers on the song card toggles cover.
-     *
-     * The event stream is observed at the shade window so it works over the media card without
-     * taking ordinary one-finger taps, drags, or swipe-to-unlock away from the OEM.
-     *
-     * Quick two-finger taps retain the lyrics action; a long press is accepted only if both
-     * fingers began inside the current media card.
+     * A quick two-finger tap toggles lyrics. Preserve the OEM's intermediate CANCEL here;
+     * single-finger holds are tracked separately and do stop on cancellation.
      */
     static void feedTwoFingerTap(MotionEvent ev) {
         if (ev.getPointerCount() > sTwoMaxPointers) sTwoMaxPointers = ev.getPointerCount();
@@ -59,7 +53,6 @@ public final class LockTaps {
             case MotionEvent.ACTION_DOWN:
                 sTwoDownAt = 0L;
                 sTwoCancelled = false;
-                sTwoOnCard = false;
                 sTwoGesture = false;
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -78,7 +71,6 @@ public final class LockTaps {
                 if (ev.getPointerCount() != 2) {
                     // A third finger: not this gesture.
                     sTwoDownAt = 0L;
-                    sTwoOnCard = false;
                     sTwoWhy = "a third finger (" + ev.getPointerCount() + ")";
                     break;
                 }
@@ -90,8 +82,6 @@ public final class LockTaps {
                 sTwoY0 = ev.getY(0);
                 sTwoX1 = ev.getX(1);
                 sTwoY1 = ev.getY(1);
-                sTwoOnCard = Main.twoFingerCoverGestureAt(
-                        ev.getRawX(0), ev.getRawY(0), ev.getRawX(1), ev.getRawY(1));
                 if (Main.sAppCtx != null) {
                     sTwoSlop = android.view.ViewConfiguration.get(Main.sAppCtx).getScaledTouchSlop()
                             * 1.5f;
@@ -103,7 +93,6 @@ public final class LockTaps {
                         || moved(ev.getX(1), ev.getY(1), sTwoX1, sTwoY1)) {
                     // A pinch, a two-finger swipe, a scroll: not a tap.
                     sTwoDownAt = 0L;
-                    sTwoOnCard = false;
                     sTwoWhy = "moved more than " + Math.round(sTwoSlop) + "px";
                 }
                 break;
@@ -112,22 +101,98 @@ public final class LockTaps {
                 if (sTwoDownAt == 0L) break;
                 long held = ev.getEventTime() - sTwoDownAt;
                 sTwoDownAt = 0L;
-                TwoFingerGesturePolicy.Action action = TwoFingerGesturePolicy.classify(held,
-                        android.view.ViewConfiguration.getLongPressTimeout(), sTwoOnCard);
-                sTwoOnCard = false;
-                if (action == TwoFingerGesturePolicy.Action.LYRICS_TAP) {
+                if (CardGestureTiming.isLyricsTap(held, ViewConfiguration.getLongPressTimeout())) {
                     onTwoFingerTap();
-                } else if (action == TwoFingerGesturePolicy.Action.COVER_LONG_PRESS) {
-                    String why = Main.toggleCoverByLongPress();
-                    if (why == null) sTwoFired++;
-                    else sTwoWhy = why;
                 } else {
-                    sTwoWhy = "two-finger hold " + held + "ms did not match an action";
+                    sTwoWhy = "two-finger hold did not toggle lyrics";
                 }
                 break;
             default:
                 break;
         }
+    }
+
+    // Only keep a copy of DOWN while a hold is pending. It supplies the correct source,
+    // display and pointer id for the CANCEL sent to the card's ordinary touch targets.
+    private static MotionEvent holdDown;
+    private static View holdWindow;
+    private static int holdSlop;
+    private static boolean holdClaimed, sendingHoldCancel;
+    static String lastHold = "none";
+    static int holdCount;
+
+    private static void cancelHold() {
+        if (holdDown == null) return;
+        Main.main().removeCallbacks(COVER_DEADLINE);
+        holdDown.recycle();
+        holdDown = null;
+        holdWindow = null;
+    }
+
+    private static void armHold(View window, MotionEvent ev) {
+        if (!Main.cardCoverGestureAt(ev.getRawX(), ev.getRawY())) return;
+        holdWindow = window;
+        holdDown = MotionEvent.obtain(ev);
+        holdSlop = ViewConfiguration.get(window.getContext()).getScaledTouchSlop();
+        Main.main().postAtTime(COVER_DEADLINE, ev.getEventTime() + ViewConfiguration.getLongPressTimeout());
+    }
+
+    private static final Runnable COVER_DEADLINE = () -> {
+        MotionEvent down = holdDown;
+        View window = holdWindow;
+        if (down == null) return;
+        holdDown = null;
+        holdWindow = null;
+        try {
+            if (!window.isAttachedToWindow() || !Main.cardCoverGestureAt(down.getRawX(), down.getRawY())) return;
+            String why = Main.toggleCoverByLongPress();
+            if (why != null) { lastHold = why; return; }
+            holdClaimed = true;
+            holdCount++;
+            lastHold = (android.os.SystemClock.uptimeMillis() - down.getEventTime())
+                    + "ms haptic=" + coverHaptic(window);
+            CardTouch.sCardTap.disarm();
+            down.setAction(MotionEvent.ACTION_CANCEL);
+            CardTouch.cardSwipe(down);
+            sendingHoldCancel = true;
+            window.dispatchTouchEvent(down);
+        } catch (RuntimeException | LinkageError e) {
+            Xp.w(Main.TAG + "card long press failed: " + e);
+        } finally {
+            sendingHoldCancel = false;
+            down.recycle();
+        }
+    };
+
+    /** Observe every physical event before any of the card/overlay routes can consume it. */
+    private static boolean trackHold(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            holdClaimed = false;
+            cancelHold();
+        } else if (holdClaimed) {
+            if (action == MotionEvent.ACTION_UP) holdClaimed = false;
+            return true; // The child already got CANCEL; UP cannot also click or fold the card.
+        } else if (holdDown != null && (action != MotionEvent.ACTION_MOVE || ev.getPointerCount() != 1
+                || CardGestureTiming.outsideSlop(ev.getX() - holdDown.getX(),
+                        ev.getY() - holdDown.getY(), holdSlop))) {
+            cancelHold();
+        }
+        return false;
+    }
+
+    private static String coverHaptic(View view) {
+        if (view == null || !view.isHapticFeedbackEnabled()) return "off";
+        try {
+            ClassLoader host = view.getContext().getClassLoader();
+            int effect = Class.forName("miuix.view.HapticFeedbackConstants", true, host)
+                    .getField("MIUI_LONG_PRESS").getInt(null);
+            if (Boolean.TRUE.equals(Class.forName("miuix.view.HapticCompat", true, host)
+                    .getMethod("performHapticFeedback", View.class, int.class)
+                    .invoke(null, view, effect))) return "MIUI_LONG_PRESS";
+        } catch (ReflectiveOperationException | LinkageError ignored) { }
+        return view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                ? "system" : "off";
     }
 
     /** The last gesture's actions, in order, for `op twotap`. */
@@ -372,7 +437,9 @@ public final class LockTaps {
                     }
                 } catch (Throwable ignored) {
                 }
+                if (sendingHoldCancel) return chain.proceed();
                 if (ev != null) {
+                    if (trackHold(ev)) return Boolean.TRUE;
                     // The injector hook sets this when the OEM's own handling gets the DOWN;
                     // the answer belongs to one gesture, so it is asked again at every DOWN.
                     if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) sOemOwnsGesture = false;
@@ -447,6 +514,9 @@ public final class LockTaps {
                     } catch (Throwable ignored) {
                     }
                     feedTwoFingerTap(ev);
+                    if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        armHold((View) chain.getThisObject(), ev);
+                    }
                 }
                 // A gesture a view under this window took never reached the window's own
                 // onTouchEvent, where the OEM decides double-tap-to-sleep: handed to it here.

@@ -614,6 +614,7 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
                     + " lastTwoTrail=" + LockTaps.sTwoTrailLast + " cancelled=" + LockTaps.sTwoCancelled
                     + " cardCover=" + Main.coverModeOn() + " card=" + MediaCard.describeCardRect()
                     + " island=" + java.util.Arrays.toString(MiniPlayerRuntime.musicIslandCentreOnScreen())
+                    + " holds=" + LockTaps.holdCount + " lastHold=" + LockTaps.lastHold
                     + " last=" + LockTaps.sTwoWhy
                     + " lyrics=" + Settings.LYRICS.on()
                     + " tap=" + (LockLyrics.sTapHidden ? "hidden" : "shown"));

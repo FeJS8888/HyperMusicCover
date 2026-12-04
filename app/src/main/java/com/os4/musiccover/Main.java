@@ -3513,18 +3513,18 @@ public class Main extends XposedModule {
         Xp.log(TAG + "page button: " + (why == null ? LockTaps.sTwoWhy : why));
     }
 
-    /** Both fingers must begin on the live song card while the lock screen is the active surface. */
-    static boolean twoFingerCoverGestureAt(float x0, float y0, float x1, float y1) {
+    /** The hold must start and finish on the visible song card. */
+    static boolean cardCoverGestureAt(float x, float y) {
         View c = sContainer;
         return screenOn() && keyguardShowing() && c != null && c.isShown()
                 && !bouncerUp() && !sGestureOnCentre && !controlCenterUp()
                 && !ChargeAnim.sGestureOnCharge && !ChargeAnim.chargeAnimUp()
                 && !ImmersiveHost.holdsClock()
                 && MediaCard.sCardKnown && MediaCard.sCardShowing
-                && MediaCard.cardRectContains(x0, y0) && MediaCard.cardRectContains(x1, y1);
+                && MediaCard.cardRectContains(x, y);
     }
 
-    /** Toggles cover mode from a two-finger long press on the song card. Null means it ran. */
+    /** Toggles cover mode from a single-finger long press on the song card. Null means it ran. */
     static String toggleCoverByLongPress() {
         View c = sContainer;
         String no = !screenOn() ? "blocked: the screen is off"
@@ -3555,7 +3555,7 @@ public class Main extends XposedModule {
         else CoverMorphLayer.cancel();
         sTapSuppressed = !on;
         setCoverEnabled(on, true, false);
-        Xp.log(TAG + "two-finger long press on expanded card: cover " + (on ? "on" : "off"));
+        Xp.log(TAG + "single-finger long press on expanded card: cover " + (on ? "on" : "off"));
         return null;
     }
 
