@@ -411,6 +411,7 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
             // ImmersiveHost, whose page closing onto the cover waits for this.
             CoverCardLayer.releaseHeld();
             ImmersiveHost.coverShown();
+            if (Main.sCoverMode) PaletteThrottle.INSTANCE.pictureReady();
         } else if ("blurshown".equals(op)) {
             // From WallpaperProbe: the still cover's frosting is on its way in, and
             // the lyrics held back for it can come in with it.
@@ -890,7 +891,7 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
         } else if ("datestatus".equals(op)) {
             setResultData(DateStatus.INSTANCE.describe());
         } else if ("palette".equals(op)) {
-            setResultData(PaletteThrottle.INSTANCE.describe());
+            setResultData(PaletteThrottle.INSTANCE.describe() + " " + com.os4.musiccover.clock.ClockInkFade.describe());
         } else if ("rowtree".equals(op)) {
             String key = i.getStringExtra("key");
             setResultData(MiniPlayerRuntime.rowTree(key == null ? "" : key));

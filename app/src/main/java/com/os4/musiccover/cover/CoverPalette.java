@@ -59,29 +59,31 @@ public final class CoverPalette {
         final android.view.View v = Main.sContainer;
         if (v == null || sMgr == null) return;
         if (sEarly != null) Gen.removeCallbacksOn(v, sEarly);
-        if (sPending != null) Gen.removeCallbacksOn(v, sPending);
+        final int request = ++sRequest;
+        if (sPending != null && lateMs > 0L) Gen.removeCallbacksOn(v, sPending);
         sEarly = () -> {
             sEarly = null;
-            Gen.thread("mc-cover-palette", CoverPalette::refreshNow);
-        };
-        sPending = () -> {
-            sPending = null;
-            // A binder call into the wallpaper process, which reads the picture: off the main
-            // thread, and the result applied back on it.
-            Gen.thread("mc-cover-palette", CoverPalette::refreshNow);
+            Gen.thread("mc-cover-palette", () -> refreshNow(request));
         };
         Gen.postDelayedOn(v, sEarly, Math.min(EARLY_MS, lateMs));
-        if (lateMs > EARLY_MS) Gen.postDelayedOn(v, sPending, lateMs);
+        if (lateMs > EARLY_MS) {
+            sPending = () -> {
+                sPending = null;
+                final int confirmation = ++sRequest;
+                Gen.thread("mc-cover-palette", () -> refreshNow(confirmation));
+            };
+            Gen.postDelayedOn(v, sPending, lateMs);
+        }
     }
 
     private static Runnable sEarly;
     /** The first read: a couple of frames for the wallpaper process to have the picture. */
     private static final long EARLY_MS = 80L;
-    /** The palettes last applied, so an identical read is not applied again. */
-    private static volatile Object sApplied;
     private static volatile long sReadMs;
 
-    private static void refreshNow() {
+    private static volatile int sRequest;
+
+    private static void refreshNow(int request) {
         final Object mgr = sMgr;
         if (mgr == null) return;
         try {
@@ -94,14 +96,15 @@ public final class CoverPalette {
                 sLast = "empty palette";
                 return;
             }
-            if (palette.equals(sApplied)) {
-                sLast = "unchanged (read " + sReadMs + "ms)";
-                return;
-            }
             android.view.View v = Main.sContainer;
             if (v == null) return;
             Gen.postOn(v, () -> {
                 try {
+                    if (request != sRequest || mgr != sMgr) return;
+                    if (palette.equals(Xp.getObjectField(mgr, "mColorMap"))) {
+                        sLast = "unchanged (read " + sReadMs + "ms)";
+                        return;
+                    }
                     if (Xp.getObjectField(mgr, "mPartDeepMap") == null) {
                         sLast = "no depth map yet";
                         return;
@@ -111,7 +114,6 @@ public final class CoverPalette {
                         Xp.setObjectField(mgr, "mFilterColorMap", new HashMap<>());
                     }
                     Xp.callMethod(mgr, "updateColorAndDeep", false);
-                    sApplied = palette;
                     sRuns++;
                     sLast = "applied, read " + sReadMs + "ms";
                 } catch (Throwable t) {

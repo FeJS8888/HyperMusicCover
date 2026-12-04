@@ -5,6 +5,7 @@ import com.os4.musiccover.Settings;
 import com.os4.musiccover.Xp;
 import com.os4.musiccover.card.MediaCard;
 import com.os4.musiccover.clock.AodColour;
+import com.os4.musiccover.clock.ClockInkFade;
 import com.os4.musiccover.Gen;
 
 import com.os4.musiccover.lyrics.LockLyrics;
@@ -80,12 +81,7 @@ public final class CoverPush {
      * Composing costs a full-screen bitmap and a multi-pass blur, so callers go through
      * pushArtAsync() rather than calling this on the main thread.
      */
-    private static void pushArtToWallpaper(Context ctx, boolean on) {
-        pushArtToWallpaper(ctx, on, on ? AlbumArt.albumArt(ctx) : null);
-    }
-
-    @WorkerThread
-    private static void pushArtToWallpaper(Context ctx, boolean on, Bitmap art) {
+    private static void pushArtToWallpaper(Context ctx, boolean on, Bitmap art, int gen) {
         long t0 = android.os.SystemClock.uptimeMillis();
         // 保留壁纸: the wallpaper is the user's own throughout. Sent as the way out, so a cover
         // already up - the style switched with cover mode on - fades back to the wallpaper, and
@@ -134,7 +130,7 @@ public final class CoverPush {
             if (!keep) Main.sTrackKey = "";
             // Nothing behind the clock any more, so nothing to take a colour from. The repaint
             // that hands the OEM's own colours back happens with the rest of cover mode.
-            Main.sCoverTint = 0;
+            Main.main().post(() -> { if (gen == Main.sPushGen && Main.sCoverMode) ClockInkFade.artwork(0); });
             // The shade has nothing to reveal any more - unless it is set to keep the last cover.
             // This branch is the single funnel for leaving cover mode - the tap, the dismissed
             // card, the release path and the cover op all end up here - so it is the only place
@@ -191,25 +187,10 @@ public final class CoverPush {
                 // 2026-10-20), on the worker the next push waits for - and the key it was kept
                 // under held the clock's band, which moves with every entry, so it was never
                 // kept at all. Now the picture is kept per song and the band measured on it.
-                String tintKey = artPrint(src) + ":" + src.getWidth() + "x" + src.getHeight()
-                        + ":" + w + "x" + h + ":" + Settings.BIAS.get() + ":" + Settings.COVER_STYLE.get().mode;
+                String tintKey = preKey(art, w, h, cardMode());
                 boolean reused = tintKey.equals(sTintKey) && sTintPic != null;
-                if (!reused) {
-                    android.os.Trace.beginSection("MC push.compose");
-                    try {
-                        sTintPic = composeWallpaper(src, Math.max(1, w / TINT_SCALE),
-                                Math.max(1, h / TINT_SCALE), Settings.BIAS.get());
-                        sTintKey = tintKey;
-                    } catch (Throwable t) {
-                        Xp.w(Main.TAG + "composeWallpaper failed after the hand-over: " + t);
-                        sTintPic = null;
-                        return;
-                    } finally {
-                        android.os.Trace.endSection();
-                    }
-                }
-                AodColour.measureCover(sTintPic, w / (float) sTintPic.getWidth());
-                if (Main.sCoverMode) AodColour.recolorClock();
+                int tint = sourceTint(src, tintKey, w, h);
+                publishTint(tint, gen);
                 // The shade builds its background from the square source and keeps nothing.
                 android.os.Trace.beginSection("MC push.shade");
                 try {
@@ -251,8 +232,7 @@ public final class CoverPush {
             Xp.w(Main.TAG + "composeWallpaper failed, no cover this round: " + t);
             return;
         }
-        AodColour.measureCover(full);
-        if (Main.sCoverMode) AodColour.recolorClock();
+        publishTint(AodColour.measureCover(full, 1f), gen);
         if (frostTask != null) {
             // Up before the JPEG: the view is this process's own, and only reads `full`, which
             // the encode below only reads too.
@@ -1278,7 +1258,7 @@ public final class CoverPush {
             @Override
             public void run() {
                 if (gen != Main.sPushGen) return;
-                pushArtToWallpaper(ctx, true, art);
+                pushArtToWallpaper(ctx, true, art, gen);
             }
         });
     }
@@ -1290,6 +1270,33 @@ public final class CoverPush {
     /** The composition the tint is read from, at 1/TINT_SCALE of the screen. Worker only. */
     private static Bitmap sTintPic;
     private static final int TINT_SCALE = 4;
+    private static final class KeptTint {
+        final String key; final int color;
+        KeptTint(String key, int color) { this.key = key; this.color = color; }
+    }
+    private static volatile KeptTint keptTint;
+    private static boolean cardMode() { return Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD; }
+
+    /** Worker only. Keep the small composition so a different clock band can be sampled cheaply. */
+    private static int sourceTint(Bitmap src, String key, int w, int h) {
+        try {
+            if (!key.equals(sTintKey) || sTintPic == null) {
+                sTintPic = composeWallpaper(src, Math.max(1, w / TINT_SCALE), Math.max(1, h / TINT_SCALE), Settings.BIAS.get());
+                sTintKey = key;
+            }
+            int tint = AodColour.measureCover(sTintPic, w / (float) sTintPic.getWidth());
+            keptTint = new KeptTint(key, tint);
+            return tint;
+        } catch (Throwable t) { Xp.w(Main.TAG + "clock tint unavailable: " + t); return 0; }
+    }
+
+    private static void publishTint(int tint, int gen) {
+        Main.main().post(() -> {
+            if (gen != Main.sPushGen || !Main.sCoverMode) return;
+            ClockInkFade.artwork(tint);
+            AodColour.recolorClock();
+        });
+    }
     /**
      * The size of that push, and the track it belonged to, so a WORSE source for the same track
      * can be refused.
@@ -1433,6 +1440,7 @@ public final class CoverPush {
                     sPreKey = key;
                     sPreAt = now;
                     noteKept(key, layoutKey(w, h, card), now + KEPT_AFTER_PRE_MS);
+                    sourceTint(src, key, w, h);
                 } catch (Throwable t) {
                     Xp.w(Main.TAG + "precompose failed: " + t);
                 } finally {
@@ -1481,6 +1489,8 @@ public final class CoverPush {
         if (ctx == null || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return;
         if (!hasActiveKeptCover()) return;
         String key = sKeptKey;
+        KeptTint tint = keptTint;
+        if (tint != null && key.equals(tint.key)) ClockInkFade.artwork(tint.color);
         boolean card = Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD;
         try {
             Intent out = wallpaperIntent("art");
@@ -1548,7 +1558,7 @@ public final class CoverPush {
                         return;
                     }
                     ImmersiveHost.coverOffSent();
-                    pushArtToWallpaper(ctx, false, null);
+                    pushArtToWallpaper(ctx, false, null, gen);
                 }
             }, hold);
             return;
@@ -1676,7 +1686,7 @@ public final class CoverPush {
                     Main.abortMissingCoverArt(gen);
                     return;
                 }
-                pushArtToWallpaper(ctx, true, art);
+                pushArtToWallpaper(ctx, true, art, gen);
             }
         }, attempt == 0 ? 0L : ART_RETRY_MS);
     }

@@ -142,16 +142,12 @@ public final class AodColour {
      * that blur is light. Costs 24 rows of getPixels on the worker that is already encoding the
      * same bitmap.
      */
-    public static void measureCover(Bitmap full) {
-        measureCover(full, 1f);
-    }
-
     /**
      * The same, on a composition drawn at 1/[scale] of the screen: the band is read where it
      * falls in that smaller picture. Its average is the band's average either way - the mirror
      * blur has nothing left at that scale that a quarter-size copy would lose.
      */
-    public static void measureCover(Bitmap full, float scale) {
+    public static int measureCover(Bitmap full, float scale) {
         try {
             float d = Main.sAppCtx.getResources().getDisplayMetrics().density;
             float topPx = Main.sBandTopPx, botPx = Main.sBandBotPx;
@@ -164,7 +160,7 @@ public final class AodColour {
             }
             int top = Math.max(0, Math.round(topPx / scale));
             int bottom = Math.min(full.getHeight(), Math.round(botPx / scale));
-            if (bottom - top < 8f / scale) { Main.sCoverTint = 0; return; }
+            if (bottom - top < 8f / scale) return 0;
             int stride = Math.max(1, (bottom - top) / 24);
             int[] row = new int[full.getWidth()];
             long sr = 0, sg = 0, sb = 0;
@@ -180,16 +176,17 @@ public final class AodColour {
                     n++;
                 }
             }
-            if (n == 0) { Main.sCoverTint = 0; return; }
+            if (n == 0) return 0;
             // The plain average of the band, which the mirror-blur has already smoothed: one
             // number describing the picture behind the glyphs rather than any one pixel of it.
-            Main.sCoverTint = 0xff000000 | ((int) (sr / n) << 16) | ((int) (sg / n) << 8)
+            int tint = 0xff000000 | ((int) (sr / n) << 16) | ((int) (sg / n) << 8)
                     | (int) (sb / n);
-            Xp.log(Main.TAG + "cover tint #" + Integer.toHexString(Main.sCoverTint) + " over " + n
+            Xp.log(Main.TAG + "cover tint #" + Integer.toHexString(tint) + " over " + n
                     + "px, band " + top + ".." + bottom);
+            return tint;
         } catch (Throwable t) {
-            Main.sCoverTint = 0;
             Xp.w(Main.TAG + "cover tint failed: " + t);
+            return 0;
         }
     }
 

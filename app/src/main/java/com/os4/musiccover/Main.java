@@ -19,6 +19,7 @@ import com.os4.musiccover.cover.CoverPalette;
 import com.os4.musiccover.cover.CoverPush;
 import com.os4.musiccover.cover.MotionCover;
 import com.os4.musiccover.cover.PaletteThrottle;
+import com.os4.musiccover.clock.ClockInkFade;
 import com.os4.musiccover.cover.Prefetch;
 import com.os4.musiccover.feature.Feature;
 import com.os4.musiccover.feature.FeatureHost;
@@ -1458,16 +1459,18 @@ public class Main extends XposedModule {
             // own dark/light flag and used to be hooked alongside these - deliberately is not.
             Xp.hookAll("sysui.clock.glass_color", timeView, "setGlassColor", chain -> {
                 View self = (View) chain.getThisObject();
-                if (!ClockGlass.glassStyleFor(self)) return chain.proceed();
+                if (ClockInkFade.replaying(self, 1)) return chain.proceed();
                 Object[] args = chain.getArgs().toArray();
-                args[0] = legible(self, (Integer) args[0]);
+                if (args.length != 1 || !(args[0] instanceof Integer)) return chain.proceed();
+                args[0] = ClockInkFade.color(self, 1, (Integer) args[0]);
                 return chain.proceed(args);
             });
             Xp.hookAll("sysui.clock.text_color", timeView, "setTextColor", chain -> {
                 View self = (View) chain.getThisObject();
-                if (!ClockGlass.glassStyleFor(self)) return chain.proceed();
+                if (ClockInkFade.replaying(self, 0)) return chain.proceed();
                 Object[] args = chain.getArgs().toArray();
-                args[0] = legible(self, (Integer) args[0]);
+                if (args.length != 1 || !(args[0] instanceof Integer)) return chain.proceed();
+                args[0] = ClockInkFade.color(self, 0, (Integer) args[0]);
                 return chain.proceed(args);
             });
             // The glass's dark/light switch (glassData[6]), which two OEM routes decide from two
@@ -2612,6 +2615,7 @@ public class Main extends XposedModule {
      */
     static void enterCoverMode(boolean animate) {
         sCoverMode = true;
+        ClockInkFade.scene(animate);
         // The clock's palette follows the picture behind it (PaletteThrottle.retriggerSoon).
         PaletteThrottle.INSTANCE.retriggerSoon(CoverPush.PALETTE_AFTER_PUSH_MS);
         // The cover is the media card's alone: the focus notifications stay out of the stack.
@@ -2672,6 +2676,7 @@ public class Main extends XposedModule {
     private static void exitCoverMode(boolean animate) {
         CoverCardLayer.leaving();
         sCoverMode = false;
+        ClockInkFade.scene(animate);
         PaletteThrottle.INSTANCE.retriggerSoon(CoverPush.PALETTE_AFTER_PUSH_MS);
         ClockGlass.applyGlassBrightness();
         LockIslands.INSTANCE.setCoverMode(false);
@@ -4595,9 +4600,9 @@ public class Main extends XposedModule {
      * colour of the picture it is actually over, which is what this puts back. Lightness is
      * deliberately NOT taken from the cover: that half belongs to the system.
      */
-    private static int legible(View v, int argb) {
+    public static int clockInkTarget(View v, int argb) {
         int tint = coverTint();
-        if (tint == 0) return argb;
+        if (tint == 0 || !ClockGlass.glassStyleFor(v)) return argb;
         float[] cover = new float[3], hsv = new float[3];
         android.graphics.Color.colorToHSV(tint, cover);
         android.graphics.Color.colorToHSV(argb, hsv);

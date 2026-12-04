@@ -99,6 +99,10 @@ internal object PaletteThrottle {
      * the same throttle as everything else.
      */
     fun retriggerSoon(delayMs: Long) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { retriggerSoon(delayMs) }
+            return
+        }
         // The other faces read the per-region palettes, which only a wallpaper change pushes.
         CoverPalette.refreshSoon(delayMs)
         val m = lastMethod ?: return
@@ -112,6 +116,25 @@ internal object PaletteThrottle {
         }
         retrigger = run
         handler.postDelayed(run, delayMs)
+    }
+
+    /** The wallpaper has accepted the new picture. Read the destination during the fade. */
+    fun pictureReady() {
+        CoverPalette.refreshSoon(0)
+        val m = lastMethod ?: return
+        val t = lastTarget ?: return
+        val a = lastArgs ?: return
+        // A new picture is a new target even when the clock is moving. Skip the quiet-period
+        // debounce for this single request, then resume throttling geometry updates as usual.
+        pending?.let(handler::removeCallbacks)
+        pending = null
+        passing = true
+        try {
+            lastRun = SystemClock.uptimeMillis()
+            ran++
+            m.invoke(t, *a)
+        } catch (e: Throwable) { Xp.w("MCPalette: picture extraction failed: $e") }
+        finally { passing = false }
     }
 
     /** For `op palette`. */
