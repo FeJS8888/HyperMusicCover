@@ -2618,11 +2618,11 @@ final class LyricView extends View {
     }
 
     /**
-     * A held note's brightness: HDR only while it glows, scaled with the glow. Nothing else is
-     * drawn above white - the highlight is the end of a long note lighting up, not the line.
+     * A held note's excess brightness follows the line fade too. Otherwise an HDR glyph can
+     * stay conspicuous at an opacity where the rest of the line is nearly gone.
      */
-    private static float glowGain(float glow) {
-        return LockLyrics.hdr() ? 1f + (HDR_GAIN - 1f) * glow : 1f;
+    private static float glowGain(float glow, float lineAlpha) {
+        return LockLyrics.hdr() ? 1f + (HDR_GAIN - 1f) * glow * lineAlpha : 1f;
     }
 
     private void drawTranslation(Canvas c, int i, float a) {
@@ -2651,7 +2651,7 @@ final class LyricView extends View {
         float level = INACTIVE + (1f - INACTIVE) * e;
         if (l.hasWords()) {
             drawWordRows(c, i, l, lay, paint, charXFor(i, lay, l, charX), e, a * level,
-                    a * (INACTIVE + (1f - INACTIVE) * e * UNSUNG), 1f, true, 0);
+                    a * (INACTIVE + (1f - INACTIVE) * e * UNSUNG), 1f, a, 0);
         } else {
             // Here only for its background vocal's words: the line itself is lit whole while it
             // is sung, as drawLine draws any line-timed one.
@@ -2671,7 +2671,7 @@ final class LyricView extends View {
                 drawWordRows(c, i, bg, bl, bgPaint, charXFor(k, bl, bg, charXBg[i]), e,
                         a * level,
                         a * (INACTIVE + (1f - INACTIVE) * e * UNSUNG),
-                        BG_LIFT, false, 1);
+                        BG_LIFT, 0f, 1);
             } else {
                 // A backing vocal can arrive without word timing of its own - a provider may
                 // publish its text and nothing else. It used to be handed to the word path
@@ -2698,7 +2698,7 @@ final class LyricView extends View {
      */
     private void drawWordRows(Canvas c, int i, LyricLine l, StaticLayout lay, TextPaint p, float[] xs,
                               float e, float sungA, float unsungA, float liftScale,
-                              boolean glowOn, int gradSlot) {
+                              float glowAlpha, int gradSlot) {
         float sung = l.sungChars(ms);
         boolean backing = gradSlot == 1;
         float feather = FEATHER_EM * p.getTextSize();
@@ -2723,7 +2723,7 @@ final class LyricView extends View {
             rowFeather = feather;
             rowSungA = sungA;
             rowUnsungA = unsungA;
-            drawSyllables(c, i, l, lay, p, xs, e, r, liftScale, glowOn);
+            drawSyllables(c, i, l, lay, p, xs, e, r, liftScale, glowAlpha);
             p.setShader(null);
             p.setColor(0xFFFFFFFF);
         }
@@ -2735,7 +2735,7 @@ final class LyricView extends View {
      * so the shaping and the spacing are the ones the layout measured.
      */
     private void drawSyllables(Canvas c, int i, LyricLine l, StaticLayout lay, TextPaint p, float[] xs,
-                               float e, int r, float liftScale, boolean glowOn) {
+                               float e, int r, float liftScale, float glowAlpha) {
         // Belt and braces: every caller is supposed to have asked hasWords() first.
         if (l.sylStart == null) return;
         int count = l.sylStart.length;
@@ -2749,7 +2749,7 @@ final class LyricView extends View {
             float rise = ms <= s ? 0f : clamp01((ms - s) / (float) Math.max(dur, LIFT_MIN_MS));
             float lift = liftPx * liftScale * e * (1f - (1f - rise) * (1f - rise));
             float glow = 0f;
-            if (glowOn && dur >= GLOW_MIN_MS && ms > s) {
+            if (glowAlpha > 0f && dur >= GLOW_MIN_MS && ms > s) {
                 glow = ms < end ? clamp01((ms - s) / (dur * 0.3f))
                         : 1f - clamp01((ms - end) / (float) GLOW_TAIL_MS);
                 glow *= e;
@@ -2760,14 +2760,14 @@ final class LyricView extends View {
                 int save = c.save();
                 float swell = 1f + GLOW_SWELL * glow;
                 c.scale(swell, swell, (x0 + x1) / 2f, baseline);
-                float g = glowGain(glow);
+                float g = glowGain(glow, glowAlpha);
                 LyricGlowMask masks = glowMasks[i];
                 LyricGlowMask.Run halo = masks == null ? null : masks.find(cs, ce);
                 if (halo != null) {
                     for (int layer = 0; layer < LyricGlow.LAYERS; layer++) {
                         float weight = LyricGlow.weight(glow, layer);
                         if (weight <= 0f) continue;
-                        glowPaint.setColor(white(GLOW_ALPHA * glow * weight, g));
+                        glowPaint.setColor(white(GLOW_ALPHA * glow * weight * glowAlpha, g));
                         c.drawBitmap(halo.layers[layer], halo.left, baseline - lift + halo.top, glowPaint);
                     }
                 }
