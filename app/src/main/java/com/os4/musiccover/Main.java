@@ -4492,7 +4492,7 @@ public class Main extends XposedModule {
                 beginMorph(to == CoverMorphRoute.COVER);
             }
         }
-        LockLyrics.toggleByTap(sTrackKey, sWatched);
+        LockLyrics.toggleByTap();
         // How long the swap took. Nothing is written down, so this is its whole cost.
         LockTaps.sTwoWhy = "lyrics " + (LockLyrics.sTapHidden ? "hidden" : "shown") + " in "
                 + (android.os.SystemClock.uptimeMillis() - t0) + "ms";

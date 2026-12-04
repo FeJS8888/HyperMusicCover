@@ -127,7 +127,8 @@ public final class CoverPush {
             if (sKeptUntil == Long.MAX_VALUE) {
                 sKeptUntil = android.os.SystemClock.uptimeMillis() + KEPT_AFTER_OFF_MS;
             }
-            if (!keep) Main.sTrackKey = "";
+            // Turning off the wallpaper does not end the song on the expanded card.
+            // The card/session lifecycle owns its track key, not this asynchronous push.
             // Nothing behind the clock any more, so nothing to take a colour from. The repaint
             // that hands the OEM's own colours back happens with the rest of cover mode.
             Main.main().post(() -> { if (gen == Main.sPushGen && Main.sCoverMode) ClockInkFade.artwork(0); });

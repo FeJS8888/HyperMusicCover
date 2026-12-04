@@ -389,8 +389,7 @@ public final class LockLyrics {
      * lyrics followed by one still being looked up keeps the lyric page rather than flashing the
      * cover up for the length of the lookup, and a song without keeps the cover.
      *
-     * The cache counts as well as the lines on screen: a two-finger tap that hides the lyrics
-     * drops the lines, and the song still has them to bring back.
+     * A cached lyric for the current key also counts while its lines are being restored.
      */
     public static boolean hasLyrics() {
         return sDemo || !sLines.isEmpty() || CACHE.containsKey(sKey)
@@ -1465,7 +1464,16 @@ public final class LockLyrics {
         // had hidden them would leave the lock screen on the cover with the switch saying on.
         sTapHidden = false;
         Xp.log(TAG + "lyrics " + (on ? "on" : "off"));
-        show(on, key, c, "switched off");
+        if (on) {
+            sKey = "";
+            onTrack(key, c);
+        } else if (!sDemo) {
+            sGen++;
+            unpark();
+            sLoading = false;
+            setLines(Collections.<LyricLine>emptyList(), "switched off");
+        }
+        refresh();
     }
 
     /**
@@ -1476,30 +1484,13 @@ public final class LockLyrics {
      * With the switch off the tap does nothing at all rather than turning the lyrics on: that
      * would be the lock screen writing the app's setting, which is what it no longer does.
      */
-    public static void toggleByTap(String key, MediaController c) {
+    public static void toggleByTap() {
         if (!Settings.LYRICS.on()) return;
         sTapHidden = !sTapHidden;
         Xp.log(TAG + "two-finger tap: lyrics " + (sTapHidden ? "hidden" : "shown"));
-        show(!sTapHidden, key, c, "hidden by the two-finger tap");
-        ModuleState.saveState();
-    }
-
-    /**
-     * The show/hide half, shared by the switch and the tap; they differ only in whether the
-     * answer is written down. Off is where the two part company in the log: the reason says
-     * which of them did it and one of them is a setting.
-     */
-    private static void show(boolean on, String key, MediaController c, String why) {
-        if (on) {
-            sKey = "";
-            onTrack(key, c);
-        } else if (!sDemo) {
-            sGen++;
-            unpark();
-            sLoading = false;
-            setLines(Collections.<LyricLine>emptyList(), why);
-        }
+        // A page change keeps the current track, its lines and any lookup in flight.
         refresh();
+        ModuleState.saveState();
     }
 
     /**
