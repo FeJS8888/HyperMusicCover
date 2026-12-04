@@ -2176,7 +2176,7 @@ internal class MiniPlayerController(
      * pill is a small target, and a swipe up that began just off it went to swipe-to-unlock.
      * The margin stops short of the torch and camera buttons, which keep their own touches.
      */
-    fun touchTarget(x: Float, y: Float): MiniPlayerView? {
+    fun touchTarget(x: Float, y: Float, fromSensor: Boolean = false): MiniPlayerView? {
         val view = player ?: return null
         if (editButtonUp()) return null
         val d = density()
@@ -2195,7 +2195,7 @@ internal class MiniPlayerController(
             else host.height.toFloat()
         val inside = x >= minOf(lx, xy[0].toFloat()) && x < maxOf(rx, xy[0] + view.width.toFloat())
             && y >= xy[1] - 36f * d && y < foot
-            && fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true
+            && (fromSensor || fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true)
         // The small island first: the camera's button (its shortcut_view_right_layout above
         // all) reaches well past its disc, over the small island's right half. Asked second, a
         // tap there was the camera's - and opened it (filmed 2026-09-25). Taken here, the whole

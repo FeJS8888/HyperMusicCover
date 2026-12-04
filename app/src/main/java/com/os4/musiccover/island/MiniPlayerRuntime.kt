@@ -151,6 +151,7 @@ object MiniPlayerRuntime {
      */
     @JvmStatic
     fun retire() {
+        finishSensorPull(cancel = true)
         installTask?.let { Gen.removeCallbacks(it) }
         installTask = null
         lastRebindAt = 0L
@@ -248,6 +249,20 @@ object MiniPlayerRuntime {
         loader = classLoader
         if (hooksInstalled) return
         hooksInstalled = true
+        runCatching {
+            val icon = Xp.findClass("com.miui.keyguard.biometrics.fod.MiuiGxzwIconView", classLoader)
+            Xp.hookAll("sysui.mini.sensor_pull", icon, "onTouch") { chain ->
+                val result = chain.proceed()
+                val ev = chain.args.getOrNull(1) as? MotionEvent
+                if (ev != null && Looper.myLooper() == Looper.getMainLooper()) runCatching {
+                    observeSensorTouch(chain.thisObject, ev)
+                }.onFailure {
+                    finishSensorPull(cancel = true)
+                    Xp.w("MCMini: sensor pull observer failed: $it")
+                }
+                result
+            }
+        }.onFailure { Xp.w("MCMini: sensor pull hook unavailable: $it") }
         runCatching {
             val cls = Xp.findClass(
                 "com.android.systemui.statusbar.notification.mediacontrol.MiuiMediaHeaderView",
@@ -1224,7 +1239,12 @@ object MiniPlayerRuntime {
      * own requestDisallowInterceptTouchEvent could not stop swipe-to-unlock, which the keyguard
      * decides above the view tree; this runs from the shade window's dispatch, before it.
      */
-    @JvmStatic fun routeTouch(ev: MotionEvent): Boolean { android.os.Trace.beginSection("MC t.route"); try {
+    @JvmStatic fun routeTouch(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) finishSensorPull(cancel = true)
+        return routeTouch(ev, null)
+    }
+
+    private fun routeTouch(ev: MotionEvent, sensorTarget: MiniPlayerView?): Boolean { android.os.Trace.beginSection("MC t.route"); try {
         val action = ev.actionMasked
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) releasePress()
         if (action == MotionEvent.ACTION_DOWN) {
@@ -1246,7 +1266,7 @@ object MiniPlayerRuntime {
             // A morph still moving on its own is taken hold of where it is: a pull, a let-go and
             // a pull again, as often as the finger likes - it used to shut touches off until it
             // had settled, and a finger landing on it meanwhile went to swipe-to-unlock.
-            val catcher = live().firstOrNull { it.catchableAt(ev.rawX, ev.rawY) }
+            val catcher = if (sensorTarget != null) null else live().firstOrNull { it.catchableAt(ev.rawX, ev.rawY) }
             routed = catcher?.pill()?.let(::WeakReference)
             if (catcher != null && routed != null) {
                 if (catchDrag(catcher, ev)) {
@@ -1256,7 +1276,7 @@ object MiniPlayerRuntime {
                 } else routed = null
             }
             if (routed == null) {
-                routed = live().firstNotNullOfOrNull { it.touchTarget(ev.rawX, ev.rawY) }
+                routed = (sensorTarget ?: live().firstNotNullOfOrNull { it.touchTarget(ev.rawX, ev.rawY) })
                     ?.let(::WeakReference)
                 // touchTarget intentionally extends down the screen to catch an upward
                 // swipe-to-unlock. Once the OEM media card is expanded, that extension overlaps
@@ -1347,7 +1367,7 @@ object MiniPlayerRuntime {
                     return true
                 }
                 // A tap on the small island is the small island's: it takes the pill.
-                if (!routedSmall) dispatchTo(target, ev, action)
+                if (!routedSmall && sensorTarget == null) dispatchTo(target, ev, action)
                 else if (action == MotionEvent.ACTION_UP) {
                     live().firstOrNull { it.pill() === target }?.selectSmallIsland()
                 }
@@ -1446,6 +1466,73 @@ object MiniPlayerRuntime {
         }
         return true
     } finally { android.os.Trace.endSection() } }
+
+    // gxzw_touch is a separate window. Observe only its one-finger upward drag on a visible
+    // island; a tap or stationary press never sends DOWN to a pill button or to the shade.
+    private class SensorPull(val target: MiniPlayerView, val start: Long, val x: Float,
+                             val y: Float, val slop: Int) {
+        var dragging = false
+        var lastX = x
+        var lastY = y
+        fun send(action: Int, at: Long, x: Float, y: Float): Boolean {
+            val copy = MotionEvent.obtain(start, at, action, x, y, 0)
+            return try { routeTouch(copy, target) } finally { copy.recycle() }
+        }
+    }
+    private var sensorPull: SensorPull? = null
+
+    private fun finishSensorPull(cancel: Boolean) {
+        val p = sensorPull ?: return
+        sensorPull = null
+        if (cancel && p.dragging && routed?.get() === p.target)
+            p.send(MotionEvent.ACTION_CANCEL, android.os.SystemClock.uptimeMillis(), p.lastX, p.lastY)
+    }
+
+    private fun sensorScene() = Main.screenOnCached() && Main.keyguardShowing() &&
+        !MiniPlayerScene.keyguardGoingAway && !MiniPlayerScene.aodActive &&
+        !Main.bouncerUp() && !Main.miniPlayerControlCenterUp()
+
+    private fun sensorTarget(x: Float, y: Float) = live().firstNotNullOfOrNull {
+        it.touchTarget(x, y, fromSensor = true)
+    }?.takeIf { it.isShown && (!MediaCard.cardRectContains(x, y) || pillRestContains(x, y)) }
+
+    private fun observeSensorTouch(icon: Any, ev: MotionEvent) {
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            finishSensorPull(cancel = true)
+            if (ev.pointerCount != 1 || !sensorScene() ||
+                Xp.getObjectField(icon, "mKeyguardAuthen") != true ||
+                Xp.getObjectField(icon, "mDozing") != false) return
+            val target = sensorTarget(ev.rawX, ev.rawY) ?: return
+            sensorPull = SensorPull(target, ev.downTime, ev.rawX, ev.rawY,
+                ViewConfiguration.get(target.context).scaledTouchSlop)
+            return
+        }
+        val p = sensorPull ?: return
+        if (action == MotionEvent.ACTION_CANCEL || ev.pointerCount != 1 ||
+            action == MotionEvent.ACTION_POINTER_UP || ev.downTime != p.start ||
+            !p.target.isAttachedToWindow || !sensorScene()) {
+            finishSensorPull(cancel = true)
+            return
+        }
+        p.lastX = ev.rawX
+        p.lastY = ev.rawY
+        if (!p.dragging) {
+            if (action != MotionEvent.ACTION_MOVE) { finishSensorPull(false); return }
+            val dx = p.lastX - p.x
+            val dy = p.lastY - p.y
+            if (kotlin.math.hypot(dx, dy) <= p.slop) return
+            if (-dy <= abs(dx) || sensorTarget(p.x, p.y) !== p.target ||
+                !p.send(MotionEvent.ACTION_DOWN, p.start, p.x, p.y)) {
+                finishSensorPull(false)
+                return
+            }
+            p.dragging = true
+            noteTouch("sensor pull up")
+        }
+        if (routed?.get() === p.target) p.send(action, ev.eventTime, p.lastX, p.lastY)
+        if (action == MotionEvent.ACTION_UP) finishSensorPull(false)
+    }
 
     private var routedX = 0f
     private var routedY = 0f

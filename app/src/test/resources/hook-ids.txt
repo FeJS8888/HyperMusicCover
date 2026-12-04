@@ -128,6 +128,7 @@ sysui.mini.scene.going_away
 sysui.mini.scene.keyguard_state
 sysui.mini.scroll_touch
 sysui.mini.session_callback
+sysui.mini.sensor_pull
 sysui.mini.shortcut_views
 sysui.mini.stack_bottom
 sysui.notif.presence
