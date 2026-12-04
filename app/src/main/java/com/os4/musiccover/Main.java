@@ -9,6 +9,7 @@ import com.os4.musiccover.clock.ClockMove;
 import com.os4.musiccover.clock.ClockRoom;
 import com.os4.musiccover.clock.ClockViews;
 import com.os4.musiccover.cover.AlbumArt;
+import com.os4.musiccover.cover.BilibiliMediaPolicy;
 import com.os4.musiccover.cover.CoverCardLayer;
 import com.os4.musiccover.cover.CoverCardStyle;
 import com.os4.musiccover.cover.CoverMorphLayer;
@@ -4298,6 +4299,11 @@ public class Main extends XposedModule {
 
     /** A tap or pull can enter the cover even when new media defaults to a collapsed island. */
     private static void onMediaUpdate(boolean explicitEntry) {
+        if (BilibiliMediaPolicy.isBilibili(sWatched == null ? null : sWatched.getPackageName())) {
+            Xp.log(TAG + "Bilibili session: leaving lock-screen cover to the system media card");
+            if (sCoverMode) setCoverEnabled(false, true);
+            return;
+        }
         // A tap into the cover is a transition the pill has to follow in this frame, as the
         // morph it has just begun does; a session's update is one its own callback schedules a
         // refresh for as well (MiniPlayerRuntime.refreshSoon).
@@ -4387,6 +4393,11 @@ public class Main extends XposedModule {
                                         final boolean fresh) {
         // The one door every way into the cover goes through, so the master switch is kept here.
         if (on && !Settings.COVER_FEATURE.on()) return;
+        if (on && BilibiliMediaPolicy.isBilibili(
+                sWatched == null ? null : sWatched.getPackageName())) {
+            Xp.log(TAG + "cover entry skipped for Bilibili media");
+            return;
+        }
         if (on && Looper.myLooper() == Looper.getMainLooper()) {
             enterCoverMode(animate && screenOn());
             // Bump generation before sending the kept cover so any queued `pushart off` runnable
