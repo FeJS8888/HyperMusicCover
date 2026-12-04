@@ -27,6 +27,9 @@ public final class LockTaps {
     /** Both fingers started on the live song card, the only place a cover long press can act. */
     static boolean sTwoOnCard;
 
+    /** Keeps the card's one-finger collapse recognizer out of a two-finger gesture stream. */
+    static boolean sTwoGesture;
+
     /** Replaced by the framework's own slop as soon as there is a context to ask. */
     static float sTwoSlop = 48f;
 
@@ -57,6 +60,7 @@ public final class LockTaps {
                 sTwoDownAt = 0L;
                 sTwoCancelled = false;
                 sTwoOnCard = false;
+                sTwoGesture = false;
                 break;
             case MotionEvent.ACTION_CANCEL:
                 // Not the end of the touch stream here, and not a reason to drop the candidate.
@@ -69,6 +73,8 @@ public final class LockTaps {
                 if (sTwoDownAt != 0L) sTwoCancelled = true;
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
+                // This stays set through the OEM's intermediate CANCEL, until the next DOWN.
+                sTwoGesture = true;
                 if (ev.getPointerCount() != 2) {
                     // A third finger: not this gesture.
                     sTwoDownAt = 0L;
@@ -412,7 +418,12 @@ public final class LockTaps {
                     // before the art tap, which it overrides; the moment it is recognised the
                     // rest of the tree gets a CANCEL, so the shade does not also start opening.
                     try {
-                        int swipe = CardTouch.cardSwipe(ev);
+                        boolean twoFingerInProgress = (sTwoGesture || ev.getPointerCount() > 1)
+                                && ev.getActionMasked() != MotionEvent.ACTION_DOWN
+                                && ev.getActionMasked() != MotionEvent.ACTION_UP
+                                && ev.getActionMasked() != MotionEvent.ACTION_CANCEL;
+                        int swipe = twoFingerInProgress
+                                ? CardTouch.SWIPE_NONE : CardTouch.cardSwipe(ev);
                         if (swipe == CardTouch.SWIPE_FIRED) {
                             MotionEvent cancel = MotionEvent.obtain(ev);
                             cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -463,8 +474,6 @@ public final class LockTaps {
                 target = com.os4.musiccover.card.CardTapDisambiguator.Target.PAGE;
             } else if (CardTouch.titleTapAt(x, y)) {
                 target = com.os4.musiccover.card.CardTapDisambiguator.Target.TITLE;
-            } else if (Main.artTapAt(x, y, true)) {
-                target = com.os4.musiccover.card.CardTapDisambiguator.Target.ART;
             }
             dis.onDown(target, x, y, android.os.SystemClock.uptimeMillis());
             return false;
@@ -495,8 +504,6 @@ public final class LockTaps {
                 inside = Main.pageTapAt(x, y);
             } else if (armed == com.os4.musiccover.card.CardTapDisambiguator.Target.TITLE) {
                 inside = CardTouch.titleTapAt(x, y);
-            } else if (armed == com.os4.musiccover.card.CardTapDisambiguator.Target.ART) {
-                inside = Main.artTapAt(x, y, false);
             }
             float slop = Main.sAppCtx != null
                     ? android.view.ViewConfiguration.get(Main.sAppCtx).getScaledTouchSlop()
@@ -520,8 +527,6 @@ public final class LockTaps {
                         Main.onPageTap();
                     } else if (res.target == com.os4.musiccover.card.CardTapDisambiguator.Target.TITLE) {
                         CardTouch.onTitleTap();
-                    } else if (res.target == com.os4.musiccover.card.CardTapDisambiguator.Target.ART) {
-                        Main.onArtTap();
                     }
                 } catch (Throwable t) {
                     Xp.w(Main.TAG + "card tap action failed: " + t);

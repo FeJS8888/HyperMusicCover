@@ -1026,9 +1026,8 @@ public class Main extends XposedModule {
         // fired zero times. What actually lost the state was SystemUI restarting.
         if (sDepthHidden) setDepthHidden(true);
         else if (sVideoWpOwed) setDepthHidden(false);
-        // Same story for the card: the guard and the artwork's tap listener both live on
-        // the view, so a rebuild takes them.
-        if (sCoverMode || wantsArtTap()) MediaCard.applyMediaCard();
+        // The guard lives on the card view, so a rebuild takes it.
+        if (sCoverMode || MiniPlayerRuntime.wantsNativeArtworkGesture()) MediaCard.applyMediaCard();
         // A rebuilt keyguard can be a different clock style, so the nudge measured
         // against the old one means nothing - and neither does the clock view we resolved.
         ClockViews.sClockTargets.clear();
@@ -2948,60 +2947,11 @@ public class Main extends XposedModule {
         return !sMiniBouncerUp;
     }
 
-    /** Enter through the same route as the OEM artwork, with MiniPlayerRuntime owning the bridge. */
-    public static void miniPlayerEnterCover() {
-        if (!miniPlayerCanShow()) return;
-        // No cover to open: the island opens into the plain card, as a pull up on it does.
-        if (!Settings.COVER_FEATURE.on()) {
-            MiniPlayerRuntime.openCardInstead();
-            return;
-        }
-        // Taken before the entry moves anything: the lyrics grow out of the island as it is now.
-        LockLyrics.notePopOrigin(MiniPlayerRuntime.musicIslandCentreOnScreen());
-        if (!Settings.AUTO.on()) {
-            // A manual entry owns the same container transition as automatic cover mode.
-            // This also adopts an upward swipe still settling when its artwork is tapped.
-            if (MiniPlayerRuntime.prepareSceneEntry()) {
-                beginMiniMorph(true, !LockLyrics.willAttachOnEntry());
-            } else {
-                CoverMorphLayer.cancel();
-            }
-            setCoverEnabled(true, true, false);
-        } else {
-            enterFromTap("mini player tapped");
-        }
-    }
-
-    /** An island opened from the cover: the cover goes, its card coming down into the row. */
+    /** Switching away from music while its cover is visible also dismisses the cover. */
     public static void miniPlayerLeaveCover() {
         if (!sCoverMode) return;
-        // Left the way a swipe down leaves it, and remembered the same way: the exit below holds
-        // the cover off (sTapSuppressed) so a track change does not put it back over the page,
-        // and without this the swipe up on the pill went to the plain card - the card up, the
-        // cover still held off, no picture behind it (#63).
-        MiniPlayerRuntime.rememberScene();
         LockLyrics.notePopTarget(MiniPlayerRuntime.musicIslandHomeOnScreen());
         exitFromTap("island opened from the cover");
-    }
-
-    /**
-     * A finger turned a scene's own morph round: back into the cover or the lyrics while the
-     * exit is still running, or out of them while the entry is. Not gated on the scene being
-     * off, as a tap on the pill is - it is still settling, and that is the point.
-     */
-    public static void miniPlayerTurnScene(boolean enter) {
-        if (!keyguardShowing() || bouncerUp()) return;
-        if (enter) {
-            if (sCoverMode || !Settings.COVER_FEATURE.on()) return;
-            // Back out of the island mid-morph: the lyrics come out of it too, from where it is.
-            LockLyrics.notePopOrigin(MiniPlayerRuntime.musicIslandCentreOnScreen());
-            if (!Settings.AUTO.on()) setCoverEnabled(true, true, false);
-            else enterFromTap("mini player pulled back up");
-        } else {
-            if (!sCoverMode) return;
-            LockLyrics.notePopTarget(MiniPlayerRuntime.musicIslandHomeOnScreen());
-            exitFromTap("mini player pulled back down");
-        }
     }
 
     /** The wake reached the clock before the SCREEN_ON broadcast did. */
@@ -3546,39 +3496,6 @@ public class Main extends XposedModule {
         return !off.isEmpty() && off.contains(effect);
     }
 
-    /**
-     * Whether the card's artwork is currently a toggle for cover mode.
-     *
-     * Both directions: the thumbnail is what put the cover up, so it is also the natural thing
-     * to tap to put the wallpaper back. With the restyle's hide-artwork option on, the way back
-     * falls out on its own - the thumbnail is INVISIBLE in cover mode by the time anyone could
-     * tap it, and the rectangle test asks isShown(). Off the lock screen the card belongs to the
-     * shade, where the OEM's own click is the right one.
-     */
-    public static boolean wantsArtTap() {
-        return Settings.TAP_TOGGLE.on() && MediaCard.sCardShowing;
-    }
-
-    /**
-     * Makes the card's artwork toggle cover mode instead of opening the player.
-     *
-     * This has to happen at the window's dispatch, not on album_art itself. A touch listener on
-     * the child was the obvious answer and does not work: on device it never fired once, so
-     * something above the card claims the gesture before album_art is ever offered it. The
-     * shade window's dispatchTouchEvent is upstream of all of that - it is where our own lock
-     * screen taps already arrive - so consuming there is the one place that is certain to win.
-     *
-     * Consuming means returning true WITHOUT proceeding, for the whole gesture: taking only the
-     * DOWN would leave the OEM tracking a stream whose beginning it never saw. Which is also
-     * why the rect is re-read from the live view on every DOWN rather than from the sampled
-     * card rectangle - the card sits somewhere else with the clock collapsed than without it,
-     * and swallowing touches over empty wallpaper would be a bug the user could not explain.
-     *
-     * The cost is that the thumbnail's 158x158 stops being draggable for as long as it is the
-     * thing the tap would act on. That is the trade, and it is why the UP has to have stayed
-     * inside and been brief: a drag that began on the artwork does nothing rather than toggling
-     * on release.
-     */
     /** Whether (x, y) is an eligible lockscreen page-button tap target right now. */
     static boolean pageTapAt(float x, float y) {
         return screenOn() && keyguardShowing() && onKeyguardNow()
@@ -3618,72 +3535,28 @@ public class Main extends XposedModule {
                 : !Settings.COVER_FEATURE.on() ? "blocked: cover feature is off"
                 : null;
         if (no != null) return no;
-        if (sCoverMode) {
-            miniPlayerLeaveCover();
-        } else if (miniPlayerCanShow()) {
-            miniPlayerEnterCover();
-        } else if (Settings.AUTO.on()) {
-            enterFromTap("two-finger long press on media card");
-        } else {
-            setCoverEnabled(true, true, false);
+        MediaController session = sWatched;
+        if (session != null && BilibiliMediaPolicy.isBilibili(session.getPackageName())) {
+            return "blocked: Bilibili media";
         }
-        Xp.log(TAG + "two-finger long press: " + (sCoverMode ? "cover on" : "cover off"));
+        // The card is already on screen. Keep it selected across the wallpaper change;
+        // preparing an island entry/exit here would animate this same card back into the pill.
+        if (session != null) MiniPlayerRuntime.keepExpandedCard(session.getSessionToken());
+        boolean on = !sCoverMode;
+        boolean lyrics = on ? LockLyrics.willAttachOnEntry() : LockLyrics.wantsAttached();
+        int scene = lyrics ? CoverMorphRoute.LYRICS : CoverMorphRoute.COVER;
+        if (CoverMorphRoute.shouldMorph(on ? CoverMorphRoute.NORMAL : scene,
+                on ? scene : CoverMorphRoute.NORMAL)) beginMorph(on);
+        else CoverMorphLayer.cancel();
+        sTapSuppressed = !on;
+        setCoverEnabled(on, true, false);
+        Xp.log(TAG + "two-finger long press on expanded card: cover " + (on ? "on" : "off"));
         return null;
     }
 
-    /** Whether (x, y) is an eligible lockscreen artwork tap target right now. */
-    static boolean artTapAt(float x, float y, boolean logMiss) {
-        boolean onCard = (Settings.COVER_FEATURE.on() || sCoverMode)
-                && (wantsArtTap() || MiniPlayerRuntime.wantsNativeArtworkGesture())
-                && screenOn() && keyguardShowing() && onKeyguardNow()
-                && !bouncerUp() && !sGestureOnCentre && !ChargeAnim.sGestureOnCharge;
-        if (!onCard) return false;
-        if (artRectContains(x, y)) return true;
-        if (logMiss && sVerbose) {
-            Xp.log(TAG + "artwork tap missed at " + x + "," + y + " (art " + artRectDesc() + ")");
-        }
-        return false;
-    }
-
-    static void onArtTap() {
-        // The same rectangle is both the way in and the way out, and which one it is
-        // is read at UP rather than at DOWN: a cover that came up under the finger
-        // during the gesture (the OEM can re-lay the card out at any point) would
-        // otherwise send the tap the wrong way.
-        if (sCoverMode) exitFromTap("artwork tapped");
-        else if (MiniPlayerRuntime.wantsNativeArtworkGesture()) miniPlayerEnterCover();
-        else enterFromTap("artwork tapped");
-    }
-
-    /** The artwork's rectangle as this code sees it, for the log line above. */
-    private static String artRectDesc() {
-        View a = MediaCard.sCardArt;
-        if (a == null) return "null";
-        android.view.ViewParent p = a.getParent();
-        if (!(p instanceof View)) return "unparented";
-        int[] loc = new int[2];
-        ((View) p).getLocationOnScreen(loc);
-        return (loc[0] + a.getLeft()) + "," + (loc[1] + a.getTop())
-                + " " + a.getWidth() + "x" + a.getHeight() + " shown=" + a.isShown();
-    }
-
-    /** A scale that could be the OEM's resting one: unit magnitude, either sign. */
+    /** The native artwork can rest mirrored, so either sign of unit scale is valid. */
     public static boolean resting(float v) {
         return Math.abs(Math.abs(v) - 1f) < 0.02f;
-    }
-
-    private static boolean artRectContains(float x, float y) {
-        View a = MediaCard.sCardArt;
-        if (a == null || !a.isShown() || a.getWidth() <= 0 || a.getHeight() <= 0) return false;
-        android.view.ViewParent p = a.getParent();
-        if (!(p instanceof View)) return false;
-        int[] loc = new int[2];
-        ((View) p).getLocationOnScreen(loc);
-        float left = loc[0] + a.getLeft(), top = loc[1] + a.getTop();
-        // A little slop, because the card is often still sliding when the finger lands. Small
-        // enough to stay clear of the title, which starts just to the right of it.
-        return x >= left - ART_TAP_SLOP && x < left + a.getWidth() + ART_TAP_SLOP
-                && y >= top - ART_TAP_SLOP && y < top + a.getHeight() + ART_TAP_SLOP;
     }
 
     /**
@@ -3888,15 +3761,6 @@ public class Main extends XposedModule {
         noteToggleCost("out", System.nanoTime() - t0);
     }
 
-    static void enterFromTap(String why) {
-        // Before the morph is begun, not only at setCoverEnabled: the morph would otherwise
-        // start out of a card that then never turns into anything.
-        if (!Settings.COVER_FEATURE.on()) return;
-        long t0 = System.nanoTime();
-        enterFromTapNow(why);
-        noteToggleCost("in", System.nanoTime() - t0);
-    }
-
     /**
      * Back to the plain wallpaper, with the card left standing where it is.
      *
@@ -3922,29 +3786,6 @@ public class Main extends XposedModule {
         Xp.log(TAG + why + ": leaving cover mode");
         MotionTrace.start("toggle-out");
         setCoverEnabled(false, true);
-    }
-
-    /**
-     * Back into cover mode, through the normal path rather than by re-pushing whatever was last
-     * composed: the track may well have moved on while the cover was off.
-     */
-    private static void enterFromTapNow(String why) {
-        // Guarded on the two questions onMediaUpdate asks before it does anything.
-        int to = LockLyrics.willAttachOnEntry()
-                ? CoverMorphRoute.LYRICS : CoverMorphRoute.COVER;
-        if (Settings.AUTO.on() && MediaCard.sCardShowing && MiniPlayerRuntime.prepareSceneEntry()) {
-            beginMiniMorph(true, to == CoverMorphRoute.COVER);
-        } else if (Settings.AUTO.on() && MediaCard.sCardShowing
-                && CoverMorphRoute.shouldMorph(CoverMorphRoute.NORMAL, to)) {
-            beginMorph(true);
-        } else {
-            CoverMorphLayer.cancel();
-        }
-        sTapSuppressed = false;
-        sTrackKey = "";
-        Xp.log(TAG + why + ": expanding into cover mode");
-        MotionTrace.start("toggle-in");
-        onMediaUpdate(true);
     }
 
     /** The OEM depth interactor's own switches, read by reflection. */
@@ -4319,6 +4160,10 @@ public class Main extends XposedModule {
         }
     }
 
+    /** After a wake's busiest frames; after a media update, once a burst of them has settled. */
+    private static final long PRECOMPOSE_WAKE_MS = 400L;
+    private static final long PRECOMPOSE_MEDIA_MS = 600L;
+
     /**
      * One place decides what the card means, because the same decision is reached from three
      * directions: the card hook, a metadata change on the session, and the session list changing
@@ -4326,25 +4171,12 @@ public class Main extends XposedModule {
      * card on the lockscreen, and still music mode.
      */
     private static void onMediaUpdate() {
-        onMediaUpdate(false);
-    }
-
-    /** After a wake's busiest frames; after a media update, once a burst of them has settled. */
-    private static final long PRECOMPOSE_WAKE_MS = 400L;
-    private static final long PRECOMPOSE_MEDIA_MS = 600L;
-
-    /** A tap or pull can enter the cover even when new media defaults to a collapsed island. */
-    private static void onMediaUpdate(boolean explicitEntry) {
         if (BilibiliMediaPolicy.isBilibili(sWatched == null ? null : sWatched.getPackageName())) {
             Xp.log(TAG + "Bilibili session: leaving lock-screen cover to the system media card");
             if (sCoverMode) setCoverEnabled(false, true);
             return;
         }
-        // A tap into the cover is a transition the pill has to follow in this frame, as the
-        // morph it has just begun does; a session's update is one its own callback schedules a
-        // refresh for as well (MiniPlayerRuntime.refreshSoon).
-        if (explicitEntry) MiniPlayerRuntime.refresh();
-        else MiniPlayerRuntime.refreshSoon();
+        MiniPlayerRuntime.refreshSoon();
         // A new song on the lock screen, or its card just come up: the cover's picture is made
         // ahead of a tap (CoverPush.precomposeAsync sends each picture once).
         if (!sCoverMode) CoverPush.precomposeAsync(PRECOMPOSE_MEDIA_MS);
@@ -4407,7 +4239,7 @@ public class Main extends XposedModule {
         if (sCoverMode) {
             CoverPush.pushArtAsync(true, true);
         } else if (Settings.AUTO.on() && !sTapSuppressed
-                && (explicitEntry || !MiniPlayerRuntime.mediaCollapsedByDefault(sAppCtx))) {
+                && !MiniPlayerRuntime.mediaCollapsedByDefault(sAppCtx)) {
             setCoverEnabled(true, true);
         }
     }

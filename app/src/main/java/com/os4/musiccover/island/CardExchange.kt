@@ -94,11 +94,11 @@ internal class CardExchange(
         var endLast = 0L
         /** Came down out of its card: the card is held where it left from and, turned round, lands there. */
         var fromCard = false
+        // A swipe is already dismissing the cover when it reverses this exchange.
+        var coverExitHandled = false
         var cardAt = 0f
         /** The stack translation its card is landing at going up, as its morph last read it. */
         var settleAt = 0f
-        /** Its card's end is the cover, not the media card chosen. */
-        var cover = false
         /** The place's island has taken over from it on its last stretch home. */
         var landed = false
         /** The place it left the row from, for a pull down to bring it back there. */
@@ -121,7 +121,6 @@ internal class CardExchange(
         /** A tapped island whose card is being laid out; nothing moves for it till it is. */
         var pending: String? = null
         var pendingPill = false
-        var pendingCover = false
         var waitSince = 0L
         fun has(key: String) = key == expanded || key in movers || key == pending
         fun keys(): List<String> = listOfNotNull(expanded) + movers.keys + listOfNotNull(pending)
@@ -149,7 +148,7 @@ internal class CardExchange(
     private fun busyForExchange(): Boolean = exchange != null || rowState.morph != null || flightState.noteMorphKey != null || flightState.flight != null || motions.grouping
 
     /** [up] - the pill's island or the small one - goes out in place of the one out now. */
-    fun startExchange(up: String, toCover: Boolean = false): Boolean { android.os.Trace.beginSection("MC startExchange"); try {
+    fun startExchange(up: String): Boolean { android.os.Trace.beginSection("MC startExchange"); try {
         val down = rowState.expandedKey()
         val busy = busyForExchange()
         if (down == null || down == up || busy) {
@@ -168,7 +167,7 @@ internal class CardExchange(
         x.expanded = down
         x.seats = Seats(rowState.selectedIsland, rowState.smallKey)
         exchange = x
-        requestUp(x, up, inPill, toCover && up == MUSIC_ISLAND)
+        requestUp(x, up, inPill)
         return true
     } finally { android.os.Trace.endSection() } }
 
@@ -178,9 +177,9 @@ internal class CardExchange(
      * the row reseats and everything moves once that card is laid out (switchWait): meanwhile the
      * island stays drawn where it is and the rest goes on as it was.
      */
-    internal fun requestUp(x: Switch, key: String, fromPill: Boolean, cover: Boolean) {
+    internal fun requestUp(x: Switch, key: String, fromPill: Boolean) {
         if (x.movers[key]?.morph != null) {
-            if (!applyUp(x, key, fromPill, cover)) MiniPlayerRuntime.noteTouch("switch $key: no morph")
+            if (!applyUp(x, key, fromPill)) MiniPlayerRuntime.noteTouch("switch $key: no morph")
             return
         }
         // The one out resting in its card is held where it is drawn while the stack makes room
@@ -196,17 +195,9 @@ internal class CardExchange(
         }
         x.pending = key
         x.pendingPill = fromPill
-        x.pendingCover = cover
         x.waitSince = android.os.SystemClock.uptimeMillis()
-        if (cover) {
-            // Into the cover the card is shown by the scene, not chosen: out from under the
-            // pill's suppression for the morph, and out of sight until the morph takes it.
-            rowHost.updateNativeSuppression(false)
-            views.transitionHeader()?.let(stackHost::hideRow)
-        } else {
-            stackHost.letOut(key)
-            if (key == STACK_ISLAND) stackHost.showStackAsList("switch")
-        }
+        stackHost.letOut(key)
+        if (key == STACK_ISLAND) stackHost.showStackAsList("switch")
         rowHost.refresh()
         rowHost.trace("switch ask ${key.takeLast(6)} pill=$fromPill out=${x.expanded?.takeLast(6)} " + rowState.smallState())
         MiniPlayerRuntime.noteTouch("switch ask ${key.takeLast(6)} pill=$fromPill out=${x.expanded?.takeLast(6)}")
@@ -231,7 +222,7 @@ internal class CardExchange(
             } == true
             if (native != null && traced("MC x.ready") { groupMotion.rowReady(native) } && outReady) {
                 x.pending = null
-                if (!traced("MC x.begin") { applyUp(x, key, x.pendingPill, x.pendingCover) }) abandonUp(x, key, "no morph")
+                if (!traced("MC x.begin") { applyUp(x, key, x.pendingPill) }) abandonUp(x, key, "no morph")
                 return
             }
             if (android.os.SystemClock.uptimeMillis() - x.waitSince > ROW_WAIT_MS) {
@@ -346,7 +337,7 @@ internal class CardExchange(
      * [key] the one asked out now, the one out till now coming back in: the row reseated, and
      * every island on its way to its new end.
      */
-    private fun applyUp(x: Switch, key: String, fromPill: Boolean, cover: Boolean): Boolean {
+    private fun applyUp(x: Switch, key: String, fromPill: Boolean): Boolean {
         // Nothing out: the one that was is on its way home already (adoptNote).
         val out = x.expanded
         val oldBig = rowState.selectedIsland
@@ -366,13 +357,13 @@ internal class CardExchange(
             unland(up)
             stackHost.turnTo(key, true)
             up.morph?.aim(true)
-            if (up.cover) Main.miniPlayerTurnScene(true)
+            up.coverExitHandled = false
+            if (key == MUSIC_ISLAND) rowState.controller?.sessionToken?.let(MiniPlayerRuntime::chooseNative)
         } else {
             val native = rowState.nativeFor(key) ?: return false
             val view = views.prepareSmallView(key, pooled = true) ?: return false
             val m = Mover(key, view, native)
             m.origin = if (fromPill) LAND_PILL else LAND_SMALL
-            m.cover = cover
             aimEnd(m, m.origin, snap = true, at = if (fromPill) pillDrawn ?: views.player?.restBoxOnScreen() else ghostDrawn)
             // Out of sight while it waited; the morph saves the card's own alpha.
             stackHost.showRow(native)
@@ -437,7 +428,7 @@ internal class CardExchange(
             down.homeAt = null
             down.morph?.aim(false)
             stackHost.turnTo(out, false)
-            if (down.cover) Main.miniPlayerTurnScene(false)
+            if (out == MUSIC_ISLAND && !down.coverExitHandled && Main.coverModeOn()) Main.miniPlayerLeaveCover()
             aimEnd(down, outPlace)
         } else {
             val native = rowState.nativeFor(out)
@@ -449,7 +440,6 @@ internal class CardExchange(
             }
             val m = Mover(out, view, native)
             m.fromCard = true
-            m.cover = out == MUSIC_ISLAND && Main.coverModeOn()
             // Leaves from where it is drawn and stays there: the row going up into the stack moves
             // it on the stack's side (the stack is laid out from the bottom up), and the pin may
             // still be holding it lower than the stack has it.
@@ -476,7 +466,7 @@ internal class CardExchange(
             // and the card coming out was laid out above them (2026-09-26).
             stackHost.takeInEarly(out)
             // Out of the cover: the music coming down is the cover's card, and the cover goes with it.
-            if (m.cover) Main.miniPlayerLeaveCover()
+            if (out == MUSIC_ISLAND && Main.coverModeOn()) Main.miniPlayerLeaveCover()
         }
         return true
     }
@@ -647,56 +637,34 @@ internal class CardExchange(
             return
         }
         rowHost.trace("switch tap ${key.takeLast(6)} small=$small")
-        val wasOut = x.movers[key]?.morph != null
-        requestUp(x, key, fromPill = !small, cover = key == MUSIC_ISLAND)
-        // The music opens the cover from any place, as from the pill (tapIsland).
-        if (key == MUSIC_ISLAND && !wasOut) {
-            MiniPlayerRuntime.forgetRestoreScene()
-            Main.miniPlayerEnterCover()
-        }
+        requestUp(x, key, fromPill = !small)
     }
 
-    /** What a tap on an island does: the music opens the cover, a notification its row. */
     internal fun tapIsland(key: String) {
-        if (key == MUSIC_ISLAND) openCover() else noteMorphMotion.expandNote(key)
+        if (key == MUSIC_ISLAND) openMusicCard() else noteMorphMotion.expandNote(key)
     }
 
-    /**
-     * The music into its cover. With another island out as its card, that one comes down into
-     * the music's place as the music goes up - one card at a time; it stood there beside the
-     * cover's card before (2026-09-25).
-     */
-    fun openCover() {
-        MiniPlayerRuntime.forgetRestoreScene()
-        // A notification still on its way - opening, or springing back out after a pull too
-        // short to collapse it - is not "out" yet to expandedKey, and the cover came up over it
-        // with the timer's card left standing in the stack under the media card (filmed
-        // 2026-09-26). Taken into a switch as it is, it turns home while the music goes up, as
-        // the super island does it: the next version waited for it to land and only then opened
-        // the cover, one after the other.
+    fun openMusicCard() {
         val moving = flightState.noteMorphKey?.takeIf { it != MUSIC_ISLAND }
         when {
             moving != null && rowState.morph != null -> {
-                val m = rowState.morph!!
-                rowHost.trace("cover takes ${moving.takeLast(6)} in: p=${"%.2f".format(m.progress)} toRow=${m.toNative} " +
-                    "out=${flightState.flightOut} drag=${noteDragMotion.noteDrag != null} " + rowState.smallState())
                 val inPill = rowState.selectedIsland == MUSIC_ISLAND
-                val x = if (inPill || rowState.smallKey == MUSIC_ISLAND) adoptNote(moving) else null
-                if (x == null) {
-                    MiniPlayerRuntime.noteTouch("cover: ${moving.takeLast(6)} moving, not taken in")
-                    return
+                if (!inPill && rowState.smallKey != MUSIC_ISLAND) return
+                val x = adoptNote(moving) ?: return
+                requestUp(x, MUSIC_ISLAND, inPill)
+            }
+            else -> {
+                if (moving != null && flightState.rowWaitKey == moving) {
+                    noteDragMotion.noteDrag = null
+                    noteMorphMotion.abandonNoteMorph(moving)
                 }
-                requestUp(x, MUSIC_ISLAND, inPill, cover = true)
-                MiniPlayerRuntime.noteTouch("cover: ${moving.takeLast(6)} taken in, music up")
+                when {
+                    rowState.expandedKey()?.let { it != MUSIC_ISLAND } == true -> startExchange(MUSIC_ISLAND)
+                    rowState.islandKeys.any { it != MUSIC_ISLAND } -> noteMorphMotion.expandNote(MUSIC_ISLAND)
+                    else -> rowState.controller?.sessionToken?.let(MiniPlayerRuntime::selectNative)
+                }
             }
-            moving != null && flightState.rowWaitKey == moving -> {
-                noteDragMotion.noteDrag = null
-                noteMorphMotion.abandonNoteMorph(moving)
-                MiniPlayerRuntime.noteTouch("cover: ${moving.takeLast(6)} not opened")
-            }
-            rowState.expandedKey()?.let { it != MUSIC_ISLAND } == true -> startExchange(MUSIC_ISLAND, toCover = true)
         }
-        Main.miniPlayerEnterCover()
     }
 
     /**

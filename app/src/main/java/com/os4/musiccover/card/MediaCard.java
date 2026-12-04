@@ -156,10 +156,10 @@ public final class MediaCard {
                 View card = Main.findSysuiView("mi_media_controls");
                 if (card == null) {
                     // Only worth waiting for while something still wants something from the
-                    // card: the restyle on the way in, or the artwork tap that is the way back.
+                    // card: the restyle on the way in, or the mini-player's native artwork gesture.
                     if (attempt < CARD_RETRIES
                             && ((Main.sCoverMode && (Settings.MC_HIDE_ART.on() || Settings.MC_TITLE_TAP.on() || Settings.MC_PAGE_BUTTON.on()))
-                                || Main.wantsArtTap())) {
+                                || com.os4.musiccover.island.MiniPlayerRuntime.wantsNativeArtworkGesture())) {
                         Main.main().postDelayed(new Runnable() {
                             @Override
                             public void run() { applyMediaCard(attempt + 1); }
@@ -451,7 +451,7 @@ public final class MediaCard {
     }
 
     /** The rect cardRectContains tests, and whether the card is up at all, for the touch log. */
-    static String describeCardRect() {
+    public static String describeCardRect() {
         View header = Main.miniPlayerMediaHeader();
         if (header == null) return "none";
         int[] loc = new int[2];
@@ -620,7 +620,7 @@ public final class MediaCard {
             sCardShowing = showing;
             MiniPlayerRuntime.refresh();
             if (showing) {
-                if (Main.sCoverMode || Main.wantsArtTap()) applyMediaCard();
+                if (Main.sCoverMode || com.os4.musiccover.island.MiniPlayerRuntime.wantsNativeArtworkGesture()) applyMediaCard();
                 Main.rebindSession();
             }
             return;
@@ -694,7 +694,7 @@ public final class MediaCard {
         }
         // The card is rebuilt around a track change, so this is where a fresh one is found -
         // and with the cover tapped away it is still where the tap listener is put back.
-        if (Main.sCoverMode || Main.wantsArtTap()) applyMediaCard();
+        if (Main.sCoverMode || com.os4.musiccover.island.MiniPlayerRuntime.wantsNativeArtworkGesture()) applyMediaCard();
         Main.rebindSession();
     }
 

@@ -122,7 +122,6 @@ internal object MiniPlayerScene {
         }
         keyguardGoingAway = goingAway
         keyguardGoingAwayAt = if (goingAway) android.os.SystemClock.uptimeMillis() else 0L
-        if (goingAway) MiniPlayerRuntime.forgetRestoreScene()
         MiniPlayerRuntime.refresh()
     }
 

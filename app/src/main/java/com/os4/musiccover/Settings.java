@@ -873,14 +873,6 @@ public final class Settings {
     // The transition.
 
     /**
-     * A single tap on the cover puts the wallpaper back, the way tapping Apple's full-bleed artwork
-     * does. Tapping again brings the cover back.
-     */
-    public static final Bool TAP_TOGGLE = new Bool(SettingSpec.TAP_TOGGLE)
-            .op("tap", "on", Absent.TOGGLE)
-            .file("tap");
-
-    /**
      * Whether the wallpaper crossfades between the album cover and the lock wallpaper instead of
      * swapping in one frame. The fade itself runs in the wallpaper process, which is the only place
      * that holds both pictures; all this decides is whether to ask for it.

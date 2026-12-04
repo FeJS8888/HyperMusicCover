@@ -570,7 +570,7 @@ internal class MiniPlayerController(
      */
     fun selectSmallIsland() { android.os.Trace.beginSection("MC t.selectSmall"); try {
         val key = smallKey ?: return
-        // The music opens the cover from the small island as from the pill.
+        // The small music island opens the same card as the pill.
         if (key == MUSIC_ISLAND && config.getBoolean(MiniPlayerConfig.ENABLED)) {
             cardExchange.tapIsland(key)
             return
@@ -1867,8 +1867,8 @@ internal class MiniPlayerController(
      */
     private fun turnSwitchOutOfCover(x: CardExchange.Switch, music: CardExchange.Mover): Boolean {
         val big = x.seats?.big?.takeIf { it != MUSIC_ISLAND } ?: return false
-        music.cover = false
-        cardExchange.requestUp(x, big, fromPill = true, cover = false)
+        music.coverExitHandled = true
+        cardExchange.requestUp(x, big, fromPill = true)
         MiniPlayerRuntime.noteTouch("cover out turns the switch: ${big.takeLast(6)} up, music home")
         return true
     }
@@ -2142,19 +2142,12 @@ internal class MiniPlayerController(
             noteDragMotion.releaseNote(toNative, velocity)
             return
         }
+        morphScene = false
         val token = controller?.sessionToken
-        val backIntoScene = toNative && MiniPlayerRuntime.takeRestoreScene()
-        if (!backIntoScene && token != null) {
+        if (token != null) {
             if (toNative) MiniPlayerRuntime.chooseNative(token) else MiniPlayerRuntime.chooseMini(token)
         }
         morph?.release(toNative, velocity)
-        if (backIntoScene) {
-            // Back into the cover or the lyrics the moment the lift says it is going up - not
-            // once the card has landed: the clock, the wallpaper and the artwork start with the
-            // card's last stretch. The scene's own entry finds this morph running and takes it
-            // over (beginTransition), and its artwork leaves from where the pill's is drawn.
-            Main.miniPlayerEnterCover()
-        }
     }
 
     fun takesRows(): Boolean = config.getBoolean(MiniPlayerConfig.ENABLED) && LockIslands.notes.isNotEmpty()
@@ -2224,6 +2217,14 @@ internal class MiniPlayerController(
             return null
         }
         return view
+    }
+
+    /** The actual resting pill bounds, without the generous swipe-to-unlock touch margin. */
+    fun pillRestContains(x: Float, y: Float): Boolean {
+        val view = player ?: return false
+        if (!view.isShown || !view.isAttachedToWindow) return false
+        val box = view.restBoxOnScreen() ?: return false
+        return x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h
     }
 
     /**

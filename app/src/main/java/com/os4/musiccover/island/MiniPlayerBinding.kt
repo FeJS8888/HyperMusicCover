@@ -174,12 +174,7 @@ internal class MiniPlayerBinding(
             rowHost::togglePlayback,
             { rowHost.skip(next = false) },
             { rowHost.skip(next = true) },
-            {
-                // Up undoes down: out of the cover or lyrics by a swipe, back into it by one.
-                if (MiniPlayerRuntime.takeRestoreScene()) Main.miniPlayerEnterCover()
-                else MiniPlayerRuntime.selectNative(current.sessionToken)
-            },
-            { cardExchange.openCover() },
+            { cardExchange.openMusicCard() },
         )
     }
 
@@ -217,7 +212,6 @@ internal class MiniPlayerBinding(
             config,
             materialKey(),
             { target -> MiniPlayerRuntime.material(target, views.loader, views.notificationMaterial()) },
-            {},
             {},
             {},
             {},

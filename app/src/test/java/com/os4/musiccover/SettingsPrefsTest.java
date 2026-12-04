@@ -32,7 +32,7 @@ public class SettingsPrefsTest {
             else out.add(e.spec.key);
         }
         assertEquals(NOT_KEPT, out);
-        assertEquals(30, kept.size());
+        assertEquals(29, kept.size());
     }
 
     @Test
@@ -56,6 +56,7 @@ public class SettingsPrefsTest {
         assertNull(SettingsPrefs.entryForKey(SettingSpec.AUTO.key));
         assertNull(SettingsPrefs.entryForKey(SettingSpec.PREFS_MIGRATED));
         assertNull(SettingsPrefs.entryForKey(SettingSpec.PREFS_REV));
+        assertNull(SettingsPrefs.entryForKey("tap"));
         assertNull(SettingsPrefs.entryForKey("nonsense"));
     }
 }

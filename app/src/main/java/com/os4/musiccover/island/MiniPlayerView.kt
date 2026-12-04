@@ -182,8 +182,7 @@ internal class MiniPlayerView(context: Context) : FrameLayout(context) {
     private var onToggle: (() -> Unit)? = null
     private var onPrevious: (() -> Unit)? = null
     private var onNext: (() -> Unit)? = null
-    private var onShowNative: (() -> Unit)? = null
-    private var onOpenCover: (() -> Unit)? = null
+    private var onOpenCard: (() -> Unit)? = null
     private var tracking = false
     private var toggleShown = true
     private var lastHeightRadiusDp = 27f
@@ -274,8 +273,7 @@ internal class MiniPlayerView(context: Context) : FrameLayout(context) {
         togglePlayback: () -> Unit,
         skipPrevious: () -> Unit,
         skipNext: () -> Unit,
-        showNative: () -> Unit,
-        openCover: () -> Unit,
+        openCard: () -> Unit,
     ) { android.os.Trace.beginSection("MC v.bind"); try {
         val appearance = "$config|$material"
         if (lastAppearance != appearance) {
@@ -328,8 +326,7 @@ internal class MiniPlayerView(context: Context) : FrameLayout(context) {
         onToggle = togglePlayback
         onPrevious = skipPrevious
         onNext = skipNext
-        onShowNative = showNative
-        onOpenCover = openCover
+        onOpenCard = openCard
     } finally { android.os.Trace.endSection() } }
 
     /**
@@ -357,7 +354,7 @@ internal class MiniPlayerView(context: Context) : FrameLayout(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> tracking = true
             MotionEvent.ACTION_UP -> {
-                if (tracking) onOpenCover?.invoke()
+                if (tracking) onOpenCard?.invoke()
                 tracking = false
             }
             MotionEvent.ACTION_CANCEL -> tracking = false

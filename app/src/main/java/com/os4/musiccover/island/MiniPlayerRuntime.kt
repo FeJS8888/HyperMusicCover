@@ -1194,6 +1194,10 @@ object MiniPlayerRuntime {
     @JvmStatic fun wantsNativeArtworkGesture(): Boolean =
         synchronized(controllers) { controllers.values.any { it.controller.wantsNativeArtworkGesture() } }
 
+    /** Avoid treating the expanded media card as a tap on the pill's extended swipe region. */
+    private fun pillRestContains(x: Float, y: Float): Boolean =
+        live().any { it.pillRestContains(x, y) }
+
     /**
      * The card can be swiped down into the pill: when it is up by choice,
      * and in the cover or lyrics - where the card stands in for the pill - whenever the pill
@@ -1210,28 +1214,8 @@ object MiniPlayerRuntime {
     /** The pill is what the lock screen returns to, without starting a morph of its own. */
     @JvmStatic fun preferMini() = live().forEach { it.preferMini() }
 
-    /**
-     * A tap on the music island with the cover switched off: the island goes up into the plain
-     * card, the same choice a pull up on it makes, since there is no cover for it to open.
-     */
-    @JvmStatic fun openCardInstead() {
-        val token = live().firstNotNullOfOrNull { it.sessionToken() } ?: return
-        selectNative(token)
-    }
-
-    /**
-     * The card was swiped down out of the cover or the lyrics. The next swipe up on the pill
-     * goes back there rather than to the plain card - which of the two is the entry's own
-     * question (LockLyrics.willAttachOnEntry keeps a two-finger dismissal), so it lands where
-     * the swipe down left from. Forgotten on unlocking and with the session.
-     */
-    @Volatile private var restoreScene = false
-
-    @JvmStatic fun rememberScene() { restoreScene = true }
-
-    @JvmStatic fun forgetRestoreScene() { restoreScene = false }
-
-    internal fun takeRestoreScene(): Boolean = restoreScene.also { restoreScene = false }
+    /** Long pressing an already visible card changes its wallpaper, not its container. */
+    @JvmStatic fun keepExpandedCard(token: Any) = noteNative(token, "cover gesture on expanded card")
 
     private var routed: WeakReference<MiniPlayerView>? = null
 
@@ -1274,6 +1258,14 @@ object MiniPlayerRuntime {
             if (routed == null) {
                 routed = live().firstNotNullOfOrNull { it.touchTarget(ev.rawX, ev.rawY) }
                     ?.let(::WeakReference)
+                // touchTarget intentionally extends down the screen to catch an upward
+                // swipe-to-unlock. Once the OEM media card is expanded, that extension overlaps
+                // the card and turns a card tap into the pill's open-cover callback. The actual
+                // pill remains tappable; touches that began on the card must go to the card.
+                if (routed != null && MediaCard.cardRectContains(ev.rawX, ev.rawY)
+                    && !pillRestContains(ev.rawX, ev.rawY)) {
+                    routed = null
+                }
                 routedTracker = if (routed != null) VelocityTracker.obtain() else null
                 // A pill still springing home is held where it is, and pulled on from there.
                 routed?.get()?.let { pill ->
@@ -1446,9 +1438,6 @@ object MiniPlayerRuntime {
                     if (!cancelled && sideways
                         && (kotlin.math.abs(dx) >= swipe || kotlin.math.abs(vx) > fling)) {
                         target.performSkip(next = dx < 0f)
-                    } else if (!cancelled && !sideways && restoreScene
-                        && (-dy > DRAG_THRESHOLD_DP * d || -vy > fling)) {
-                        if (takeRestoreScene()) Main.miniPlayerEnterCover()
                     }
                     target.springNudgeBack(vx, vy)
                 }
@@ -1654,28 +1643,15 @@ object MiniPlayerRuntime {
                 owner.releaseDrag(toNative, v)
                 return
             }
-            // A scene's morph, caught: where it is let go decides the scene. Up with the cover
-            // already off (it was leaving) goes back in; down with it on (it was coming) goes
-            // back out; the same way as it was going just carries on.
-            owner.releaseMorph(toNative, v)
+            // Turning a scene exit back around opens the plain card, like any other lift.
             if (toNative && !Main.coverModeOn()) {
-                // Up while it was leaving puts the cover back, whoever took it away - a tap
-                // included. Let go toward the card instead, the morph rested on an end the
-                // choice did not know: the card suppressed, the pill held down for a scene
-                // that never came, both gone for SCENE_WAIT_MS (#146).
-                Main.miniPlayerTurnScene(true)
-                if (Main.coverModeOn()) {
-                    // The scene has the intent now; the next pull is the plain card's again.
-                    forgetRestoreScene()
-                } else {
-                    // Refused (the lock screen on its way out, a bouncer, the cover off): home
-                    // to the pill rather than rest where nothing draws it.
-                    owner.releaseMorph(false, v)
+                owner.releaseDrag(true, v)
+            } else {
+                owner.releaseMorph(toNative, v)
+                if (!toNative && Main.coverModeOn()) {
+                    preferMini()
+                    Main.miniPlayerLeaveCover()
                 }
-            } else if (!toNative && Main.coverModeOn()) {
-                preferMini()
-                rememberScene()
-                Main.miniPlayerTurnScene(false)
             }
             return
         }
@@ -1879,14 +1855,6 @@ object MiniPlayerRuntime {
     /** A notification's row in the stack, for ImmersiveHost: the open page's turn arrow is in it. */
     @JvmStatic fun rowOf(key: String): View? = live().firstNotNullOfOrNull { it.rowOf(key) }
 
-    /**
-     * A tap from the mini player into the cover or lyrics: the pill becomes the card that the
-     * scene keeps. False when the mini player is not what is showing, and the OEM card's own
-     * route applies.
-     */
-    @JvmStatic fun prepareSceneEntry(): Boolean =
-        live().any { it.beginTransition(toNative = true, scene = true) }
-
     /** Out of the cover or lyrics: the card shrinks back into the pill. */
     @JvmStatic fun prepareSceneExit(): Boolean =
         live().any { it.beginTransition(toNative = false, scene = true) }
@@ -2012,7 +1980,6 @@ object MiniPlayerRuntime {
             c
         }
         if (changed) {
-            if (!kept) restoreScene = false
             Xp.log("MCMini: media session -> $packageName@${Integer.toHexString(token.hashCode())}; " +
                 if (kept) "dynamic choice preserved as native" else "dynamic choice reset to mini")
         }
@@ -2031,6 +1998,7 @@ object MiniPlayerRuntime {
 
     /** The choice is made first; the morph then runs toward it, or turns round if one runs. */
     internal fun selectNative(token: Any) {
+        if (!Main.coverModeOn()) Main.sTapSuppressed = true
         val changed = synchronized(selectionLock) { sessionSelection.requestNative(token) }
         if (changed) Xp.log("MCMini: dynamic choice -> native")
         live().forEach { it.beginTransition(toNative = true, scene = false) }
@@ -2045,6 +2013,7 @@ object MiniPlayerRuntime {
     }
 
     internal fun chooseNative(token: Any) {
+        if (!Main.coverModeOn()) Main.sTapSuppressed = true
         val changed = synchronized(selectionLock) { sessionSelection.requestNative(token) }
         if (changed) Xp.log("MCMini: dynamic choice -> native (pulled)")
     }

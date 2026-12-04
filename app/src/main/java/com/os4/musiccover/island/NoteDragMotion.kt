@@ -112,13 +112,6 @@ internal class NoteDragMotion(
         if (rowState.expandedKey()?.let { it != key } == true) {
             views.player?.springNudgeBack(0f, 0f)
             views.springSmallNudgeBack(0f, 0f)
-            // The music left the cover for the island out now (a page opened from it): pulled
-            // back up it goes into the cover, as a tap does. Exchanged as a plain card it came
-            // up over the wallpaper with the cover still held off (#63).
-            if (key == MUSIC_ISLAND && MiniPlayerRuntime.takeRestoreScene()) {
-                cardExchange.openCover()
-                return true
-            }
             return cardExchange.startExchange(key)
         }
         if (noteMorphMotion.prepareFlight(key) == null) return false

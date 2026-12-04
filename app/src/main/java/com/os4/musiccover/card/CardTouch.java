@@ -235,7 +235,6 @@ public final class CardTouch {
                     // Out of the cover or the lyrics, landing on the pill: the scene exit
                     // shrinks the card into it.
                     MiniPlayerRuntime.preferMini();
-                    MiniPlayerRuntime.rememberScene();
                     // The lyrics go the same way, shrinking into the island's place.
                     LockLyrics.notePopTarget(MiniPlayerRuntime.musicIslandHomeOnScreen());
                     Main.exitFromTap("media card swiped down");

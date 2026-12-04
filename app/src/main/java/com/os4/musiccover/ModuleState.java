@@ -152,7 +152,6 @@ public final class ModuleState {
                     v -> ClockCollapse.restoreCoverY(Float.parseFloat(v))),
             setting(Settings.MC_TITLE_TAP),
             setting(Settings.MC_PAGE_BUTTON),
-            setting(Settings.TAP_TOGGLE),
             shadeBlock(),
             setting(Settings.FADE_WALLPAPER),
             setting(Settings.MOTION),

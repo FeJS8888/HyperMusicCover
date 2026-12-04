@@ -611,6 +611,8 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
             setResultData("twoFingerDowns=" + LockTaps.sTwoSeen + " fired=" + LockTaps.sTwoFired
                     + " maxPointersSeen=" + LockTaps.sTwoMaxPointers + " trail=" + LockTaps.sTwoTrail
                     + " lastTwoTrail=" + LockTaps.sTwoTrailLast + " cancelled=" + LockTaps.sTwoCancelled
+                    + " cardCover=" + Main.coverModeOn() + " card=" + MediaCard.describeCardRect()
+                    + " island=" + java.util.Arrays.toString(MiniPlayerRuntime.musicIslandCentreOnScreen())
                     + " last=" + LockTaps.sTwoWhy
                     + " lyrics=" + Settings.LYRICS.on()
                     + " tap=" + (LockLyrics.sTapHidden ? "hidden" : "shown"));
@@ -939,8 +941,7 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
                     + " titleTap=" + Settings.MC_TITLE_TAP.on()
                     + " title=" + (Main.sCardTitleTapped != null) + " cardP=" + MediaCard.sCardP
                     + " pageBtn=" + Settings.MC_PAGE_BUTTON.on() + " " + CardPageButton.describe());
-            Xp.log(Main.TAG + "tap: toggle=" + Settings.TAP_TOGGLE.on()
-                    + " suppressed=" + Main.sTapSuppressed
+            Xp.log(Main.TAG + "cover: suppressed=" + Main.sTapSuppressed
                     + " bouncer=" + Main.bouncerUp()
                     + " wallpaperFade=" + Settings.FADE_WALLPAPER.on());
         } else if ("verbose".equals(op)) {
