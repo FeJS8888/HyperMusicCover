@@ -82,7 +82,6 @@ import android.widget.TextView;
 import java.util.List;
 import android.util.Log;
 import android.view.Choreographer;
-import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -1716,9 +1715,6 @@ public class Main extends XposedModule {
                     KeepDim.apply(0f);
                     // Held into a doze, the screen wake lock would pull the phone back out of it.
                     if (sKeepAwakeView != null) keepAwake(false);
-                    // A tap still waiting out its double tap window was aimed at a screen that
-                    // is gone; whatever was going to cancel it cannot arrive now.
-                    LockTaps.cancelPendingTap("screen off");
                     // The shade goes away with the screen, on the same silent path as unlock.
                     ShadeLayer.forgetExpansion();
                 }
@@ -3404,7 +3400,7 @@ public class Main extends XposedModule {
      * the island on can take the card away from everything that measures against it.
      *
      * The test for "this is the one the lock screen is showing" is the one sampleCardRect() and
-     * onLockTap() already use: the card sits in the notification area, below a clock pinned near
+     * the lock-screen touch routing uses: the card sits in the notification area, below a clock pinned near
      * the top, and is never up by the status bar. Anything higher is the shade's copy or an
      * island. Falls back to findSysuiView(), so a card that is simply not laid out yet behaves
      * exactly as it did.
@@ -3593,6 +3589,46 @@ public class Main extends XposedModule {
     static void onPageTap() {
         String why = toggleLyricPage();
         Xp.log(TAG + "page button: " + (why == null ? LockTaps.sTwoWhy : why));
+    }
+
+    /** Both fingers must begin on the live song card while the lock screen is the active surface. */
+    static boolean twoFingerCoverGestureAt(float x0, float y0, float x1, float y1) {
+        View c = sContainer;
+        return screenOn() && keyguardShowing() && c != null && c.isShown()
+                && !bouncerUp() && !sGestureOnCentre && !controlCenterUp()
+                && !ChargeAnim.sGestureOnCharge && !ChargeAnim.chargeAnimUp()
+                && !ImmersiveHost.holdsClock()
+                && MediaCard.sCardKnown && MediaCard.sCardShowing
+                && MediaCard.cardRectContains(x0, y0) && MediaCard.cardRectContains(x1, y1);
+    }
+
+    /** Toggles cover mode from a two-finger long press on the song card. Null means it ran. */
+    static String toggleCoverByLongPress() {
+        View c = sContainer;
+        String no = !screenOn() ? "blocked: the screen is off"
+                : !keyguardShowing() ? "blocked: the keyguard is not showing"
+                : c == null || !c.isShown() ? "blocked: the clock container is hidden"
+                : bouncerUp() ? "blocked: the bouncer is up"
+                : sGestureOnCentre || controlCenterUp() ? "blocked: the control centre is up"
+                : ChargeAnim.sGestureOnCharge || ChargeAnim.chargeAnimUp()
+                    ? "blocked: the charging animation is up"
+                : ImmersiveHost.holdsClock() ? "blocked: an immersive page is open"
+                : !MediaCard.sCardKnown || !MediaCard.sCardShowing
+                    ? "blocked: no song card is showing"
+                : !Settings.COVER_FEATURE.on() ? "blocked: cover feature is off"
+                : null;
+        if (no != null) return no;
+        if (sCoverMode) {
+            miniPlayerLeaveCover();
+        } else if (miniPlayerCanShow()) {
+            miniPlayerEnterCover();
+        } else if (Settings.AUTO.on()) {
+            enterFromTap("two-finger long press on media card");
+        } else {
+            setCoverEnabled(true, true, false);
+        }
+        Xp.log(TAG + "two-finger long press: " + (sCoverMode ? "cover on" : "cover off"));
+        return null;
     }
 
     /** Whether (x, y) is an eligible lockscreen artwork tap target right now. */

@@ -460,7 +460,7 @@ public final class MediaCard {
                 + "x" + header.getHeight();
     }
 
-    static boolean cardRectContains(float x, float y) {
+    public static boolean cardRectContains(float x, float y) {
         View header = Main.miniPlayerMediaHeader();
         if (header == null || !header.isShown() || header.getWidth() <= 0) return false;
         int[] loc = new int[2];

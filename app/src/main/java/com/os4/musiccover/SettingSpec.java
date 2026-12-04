@@ -106,7 +106,7 @@ public final class SettingSpec {
 
     // ---------------------------------------------------------------- the transition
 
-    /** Double-tap the lock screen to swap cover and wallpaper. */
+    /** Tap the media artwork to switch between its cover and the wallpaper. */
     public static final SettingSpec TAP_TOGGLE = bool("tap", true);
     public static final SettingSpec FADE_WALLPAPER = bool("fadewp", true);
     public static final SettingSpec VIDEO_FADE = bool("vcfade", false);

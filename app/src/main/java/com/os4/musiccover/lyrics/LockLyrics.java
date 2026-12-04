@@ -716,7 +716,7 @@ public final class LockLyrics {
      * ever be the few pixels between a live reading and a recorded one.
      *
      * The recorded rectangle lags - the card is not sampled while it is hidden or dozing, and
-     * onLockTap's notes record a reading of 1360 against a card actually at 1700 - so the route is
+     * The earlier blank-wallpaper tap notes record a reading of 1360 against a card actually at 1700 - so the route is
      * logged and reported rather than passed off as a measurement.
      *
      * Nothing on record at all leaves the fraction the app's preview uses, which is that same
