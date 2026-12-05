@@ -47,7 +47,7 @@ public class CoverVideoEncoder {
      * @return true if successful, false otherwise
      */
     public static synchronized boolean encodeBitmapToMp4(Bitmap bitmap, File destFile) {
-        return encodeToMp4(null, bitmap, destFile, 0, 0, false);
+        return encodeToMp4(null, bitmap, destFile, 0, 0, false, false);
     }
 
     /**
@@ -59,7 +59,7 @@ public class CoverVideoEncoder {
      * @return true if successful, false otherwise
      */
     public static synchronized boolean encodeBitmapToMp4(Bitmap bitmap, File destFile, long contentKey) {
-        return encodeToMp4(null, bitmap, destFile, contentKey, 0, false);
+        return encodeToMp4(null, bitmap, destFile, contentKey, 0, false, false);
     }
 
     /**
@@ -86,7 +86,7 @@ public class CoverVideoEncoder {
      */
     public static synchronized boolean encodeToMp4(Bitmap from, Bitmap to, File destFile,
                                                    long contentKey, long fadeMs,
-                                                   boolean depthTrack) {
+                                                   boolean depthTrack, boolean detail) {
         if (to == null || to.isRecycled()) {
             Xp.log(TAG + "encodeToMp4: bitmap is null or recycled");
             return false;
@@ -94,10 +94,10 @@ public class CoverVideoEncoder {
         if (from != null && (from.isRecycled() || from == to)) from = null;
         // A depth file is a different file from the same cover without the track.
         if (depthTrack && contentKey != 0) contentKey = ~contentKey;
-        boolean ok = encodeOnce(from, to, destFile, contentKey, fadeMs, depthTrack);
+        boolean ok = encodeOnce(from, to, destFile, contentKey, fadeMs, depthTrack, detail);
         if (!ok && from != null) {
             Xp.log(TAG + "the cover's crossfade did not encode - falling back to a one-frame cover");
-            ok = encodeOnce(null, to, destFile, contentKey, 0, depthTrack);
+            ok = encodeOnce(null, to, destFile, contentKey, 0, depthTrack, false);
         }
         return ok;
     }
@@ -118,7 +118,7 @@ public class CoverVideoEncoder {
     }
 
     private static boolean encodeOnce(Bitmap from, Bitmap to, File destFile,
-                                      long contentKey, long fadeMs, boolean depthTrack) {
+                                      long contentKey, long fadeMs, boolean depthTrack, boolean detail) {
         Bitmap bitmap = to;
         if (contentKey == 0) {
             contentKey = computeBitmapChecksum(bitmap);
@@ -127,6 +127,7 @@ public class CoverVideoEncoder {
         // of what the cache is keyed on. With no `from` the key is the one it has always been.
         if (from != null) {
             contentKey = contentKey * 31L + computeBitmapChecksum(from);
+            if (detail) contentKey = contentKey * 31L + CoverCompose.DETAIL_FADE_SCALE;
         }
 
         Long cachedKey = sCachedKeys.get(destFile.getAbsolutePath());
@@ -235,6 +236,8 @@ public class CoverVideoEncoder {
             int fadeFrames = yuvFrom == null ? 1
                     : Math.max(2, Math.min(FADE_MAX_FRAMES, (int) (fadeMs / FADE_FRAME_MS) + 1));
 
+            // Stretch playback, keeping the wallpaper window's encoding cost bounded.
+            long frameMs = detail ? FADE_FRAME_MS * CoverCompose.DETAIL_FADE_SCALE : FADE_FRAME_MS;
             for (int frame = 0; frame <= fadeFrames; frame++) {
                 boolean tail = frame == fadeFrames;
                 float t = (yuvFrom == null || tail) ? 1f : frame / (float) (fadeFrames - 1);
@@ -243,7 +246,7 @@ public class CoverVideoEncoder {
                 // which is the file every device has been playing until now; a fade's own frames
                 // run at the frame period and the tail sits a period after the last of them.
                 long pts = (tail ? (fadeFrames == 1 ? TAIL_MS
-                        : fadeFrames * FADE_FRAME_MS + TAIL_MS) : frame * FADE_FRAME_MS) * 1000L;
+                        : fadeFrames * frameMs + TAIL_MS) : frame * frameMs) * 1000L;
                 int flags = tail ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0;
 
                 int inputIndex = -1;

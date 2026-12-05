@@ -13,6 +13,9 @@ import android.graphics.Bitmap;
  */
 public final class CoverCompose {
 
+    /** Relative to each renderer's usual crossfade when the same artwork gains detail. */
+    public static final int DETAIL_FADE_SCALE = 4;
+
     private CoverCompose() {
     }
 

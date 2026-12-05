@@ -1426,6 +1426,7 @@ public class WallpaperProbe {
                         // A fade needs both ends of it in this process. Missing either one is
                         // not a failure, it is the old behaviour: swap the texture in one frame.
                         boolean fade = reload && i.getBooleanExtra("fade", false);
+                        boolean detail = i.getBooleanExtra("detail", false);
                         // The cover video's own crossfade, which SystemUI decides; carried on
                         // every push because the file it describes is rebuilt on every push.
                         VideoTakeover.sVideoFade = i.getBooleanExtra("vfade", VideoTakeover.sVideoFade);
@@ -1573,7 +1574,7 @@ public class WallpaperProbe {
                                 return;
                             }
                             WallpaperArt.composeFromSource(c, i.getStringExtra("src"), reload, fade,
-                                    sCardMode, pk);
+                                    sCardMode, pk, detail);
                             return;
                         } else {
                             byte[] jpg = i.getByteArrayExtra("jpg");
@@ -1610,7 +1611,7 @@ public class WallpaperProbe {
                                         + " file=" + file + ")");
                                 return;
                             } else {
-                                applyArt(b, reload, fade);
+                                applyArt(b, reload, fade, detail);
                                 // Show it first, write it to disk afterwards: the file only
                                 // matters for the next cold start of this process, and a 100KB
                                 // write in front of the upload is pure added latency.
@@ -2081,7 +2082,7 @@ public class WallpaperProbe {
      * Puts a new picture in as the art: the fade from what is on screen now, or a plain reload.
      * Main thread.
      */
-    public static void applyArt(Bitmap b, boolean reload, boolean fade) {
+    public static void applyArt(Bitmap b, boolean reload, boolean fade, boolean detail) {
         sTmMain = SystemClock.uptimeMillis();
         // Read before sArt moves: on the way into cover mode this is the lock wallpaper, and on
         // a track change it is the album that is on screen right now.
@@ -2123,6 +2124,7 @@ public class WallpaperProbe {
             sLyricBlur = sLyricBlurWant;
             Xp.log(TAG + "lyric blur " + (sLyricBlur ? "on" : "off") + " with the new cover");
         }
+        boolean upgrade = detail && sArt != null && leaveAt == 0L;
         sArt = b;
         sAsks = 0;
         sFitted = null;
@@ -2137,9 +2139,11 @@ public class WallpaperProbe {
         Xp.log(TAG + "art set " + describe(b));
         if (VideoTakeover.videoPath()) {
             WallpaperFade.cancelAll();
-            VideoTakeover.videoWindowTakeover(false);
+            VideoTakeover.videoWindowTakeover(false, upgrade);
         } else if (fade && from != null && to != null) {
-            WallpaperFade.startFade(from, to, null, trackChange ? sTrackFadeMs : sFadeMs);
+            long duration = trackChange ? sTrackFadeMs : sFadeMs;
+            if (trackChange && upgrade) duration *= CoverCompose.DETAIL_FADE_SCALE;
+            WallpaperFade.startFade(from, to, null, duration);
         } else {
             WallpaperFade.cancelAll();
             if (reload) WallpaperEngines.reloadTexture();

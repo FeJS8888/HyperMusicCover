@@ -121,6 +121,7 @@ public final class CoverPush {
         // the display off: the frames would be composed and uploaded into a screen nobody is
         // looking at, and the clock is not springing either.
         out.putExtra("fade", Settings.FADE_WALLPAPER.on() && Main.screenOn());
+        if (detail) out.putExtra("detail", true);
         if (!on) {
             MotionCover.onCoverOff();
             CoverCardLayer.clear();
@@ -474,7 +475,7 @@ public final class CoverPush {
                                         if (Main.sVideoCoverBlurred && Main.sCover == iv
                                                 && Main.sCoverBitmap == sharp) {
                                             Main.sCoverBlurBitmap = f;
-                                            applyVideoCoverCrossfade(iv, sharp, f, true, false);
+                                            applyVideoCoverCrossfade(iv, sharp, f, true, false, videoFadeDuration(false));
                                         } else if (f != null) {
                                             f.recycle();
                                         }
@@ -489,12 +490,17 @@ public final class CoverPush {
                 }
                 Bitmap from = blur ? sharp : (frosted != null ? frosted : sharp);
                 Bitmap to = blur ? (frosted != null ? frosted : sharp) : sharp;
-                applyVideoCoverCrossfade(iv, from, to, blur, false);
+                applyVideoCoverCrossfade(iv, from, to, blur, false, videoFadeDuration(false));
             }
         });
     }
 
-    private static void applyVideoCoverCrossfade(ImageView iv, Bitmap from, Bitmap to, boolean blur, boolean detail) {
+    private static int videoFadeDuration(boolean detail) {
+        int base = (int) Math.max(150, Math.min(500, coverFadeMs()));
+        return detail ? base * CoverCompose.DETAIL_FADE_SCALE : base;
+    }
+
+    private static void applyVideoCoverCrossfade(ImageView iv, Bitmap from, Bitmap to, boolean blur, boolean detail, int dur) {
         if (iv == null || from == null || to == null || from == to || from.isRecycled() || to.isRecycled()) {
             if (iv != null && to != null && !to.isRecycled()) iv.setImageBitmap(to);
             return;
@@ -509,7 +515,6 @@ public final class CoverPush {
             // Keep the thumbnail opaque underneath the incoming detail, so the video cannot show through.
             td.setCrossFadeEnabled(!detail);
             iv.setImageDrawable(td);
-            int dur = Math.max(150, Math.min(500, (int) coverFadeMs()));
             td.startTransition(dur);
             Xp.log(Main.TAG + "video cover crossfading to " + (blur ? "blurred" : "sharp")
                     + " over " + dur + "ms");
@@ -1034,12 +1039,12 @@ public final class CoverPush {
                                      final Bitmap oldSharp, final Bitmap oldBlur,
                                      final Bitmap full, final Bitmap frosted, final boolean detail) {
         final Runnable run = () -> {
+            int duration = videoFadeDuration(detail);
             if (Main.sCover != iv || from.isRecycled() || to.isRecycled()) {
                 if (!to.isRecycled()) iv.setImageBitmap(to);
             } else {
-                applyVideoCoverCrossfade(iv, from, to, Main.sVideoCoverBlurred, detail);
+                applyVideoCoverCrossfade(iv, from, to, Main.sVideoCoverBlurred, detail, duration);
             }
-            final long dur = Math.max(150, Math.min(500, coverFadeMs())) + 100L;
             Gen.postDelayedOn(iv, () -> {
                 // The timer is a guess at when the crossfade is done, and it is wrong for a view
                 // that stopped being drawn part way through (hidden on the way to the desktop):
@@ -1049,7 +1054,7 @@ public final class CoverPush {
                 if (oldBlur != oldSharp) {
                     recycleUnless(oldBlur, Main.sCoverBitmap, Main.sCoverBlurBitmap);
                 }
-            }, dur);
+            }, duration + 100L);
         };
         Runnable superseded = sOwedSwap;
         sOwedSwap = run;

@@ -352,7 +352,7 @@ public final class WallpaperArt {
      */
     public static void composeFromSource(final Context c, final String path,
                                           final boolean reload, final boolean fade,
-                                          final boolean cardMode, final String preKey) {
+                                          final boolean cardMode, final String preKey, final boolean detail) {
         final int seq = ++WallpaperProbe.sSrcSeq;
         final long t0 = SystemClock.uptimeMillis();
         WallpaperProbe.sComposing.incrementAndGet();
@@ -427,7 +427,7 @@ public final class WallpaperArt {
                                     + "ms, compose " + (composed - read) + "ms"
                                     + (kept ? " (kept)" : "") + ", to the main thread "
                                     + (SystemClock.uptimeMillis() - composed) + "ms");
-                            WallpaperProbe.applyArt(b, reload, fade);
+                            WallpaperProbe.applyArt(b, reload, fade, detail);
                             // The JPEG from the old path is now older than what is on screen.
                             CoverStore.art(c).delete();
                         } finally {
@@ -551,7 +551,7 @@ public final class WallpaperArt {
         if (WallpaperProbe.sLyricBlurWant && !frostedHas(c.sharp)) cacheFrosted(c.sharp, frostOf(c, w, h));
         WallpaperProbe.sKeptShown = preKey;
         Xp.log(WallpaperProbe.TAG + "cover put up from the tap, kept composition");
-        WallpaperProbe.applyArt(c.sharp, reload, fade);
+        WallpaperProbe.applyArt(c.sharp, reload, fade, false);
         final CoverCompose.Source src = c.source;
         if (src != null && WallpaperProbe.sCtx != null) saveSourceLater(WallpaperProbe.sCtx, src, WallpaperProbe.sCardMode);
         return true;

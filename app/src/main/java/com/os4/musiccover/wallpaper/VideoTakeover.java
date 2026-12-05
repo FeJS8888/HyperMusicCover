@@ -820,6 +820,10 @@ public final class VideoTakeover {
      * to change - because SystemUI holds its own half of the transition until it hears it.
      */
     public static boolean videoWindowTakeover(boolean on) {
+        return videoWindowTakeover(on, false);
+    }
+
+    public static boolean videoWindowTakeover(boolean on, boolean detail) {
         final int gen = sTakeoverGen.incrementAndGet();
         if (on) {
             sFadeFrom = null;
@@ -928,7 +932,7 @@ public final class VideoTakeover {
                         ownFrom = from != null;
                     }
                     boolean ok = CoverVideoEncoder.encodeToMp4(from, to, videoFile, checksum,
-                            from == null ? 0L : fadeMs, isDepthEngine(eng));
+                            from == null ? 0L : fadeMs, isDepthEngine(eng), detail);
                     if (gen != sTakeoverGen.get()) {
                         // Taken down, or superseded by a newer track, while this encoded. The
                         // newer request has said - or will say - its own word to SystemUI.
