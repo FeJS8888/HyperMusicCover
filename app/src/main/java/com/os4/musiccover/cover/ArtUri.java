@@ -116,13 +116,13 @@ public final class ArtUri {
         if (url == null) return null;
         String plain = httpsOnly(uri);
         long t0 = SystemClock.uptimeMillis();
-        Bitmap b = decode(Http.request(url, "MCArt", null));
+        Bitmap b = decode(Http.requestLimited(url, "MCArt", 8 * 1024 * 1024, null));
         if (b == null && !url.equals(plain)) {
             // Only the size this added was a guess about somebody else's server, and a path that
             // does not take it answers 404 rather than the picture. Asking again without it is
             // worth one request; asking again over the scheme is not, because that one the
             // platform refuses before it leaves the phone.
-            b = decode(Http.request(plain, "MCArt", null));
+            b = decode(Http.requestLimited(plain, "MCArt", 8 * 1024 * 1024, null));
         }
         if (b == null) {
             Xp.log(TAG + "nothing readable at " + uri);

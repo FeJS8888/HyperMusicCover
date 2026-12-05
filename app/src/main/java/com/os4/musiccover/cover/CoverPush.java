@@ -82,6 +82,10 @@ public final class CoverPush {
      * pushArtAsync() rather than calling this on the main thread.
      */
     private static void pushArtToWallpaper(Context ctx, boolean on, Bitmap art, int gen) {
+        pushArtToWallpaper(ctx, on, art, gen, false);
+    }
+
+    private static void pushArtToWallpaper(Context ctx, boolean on, Bitmap art, int gen, boolean detail) {
         long t0 = android.os.SystemClock.uptimeMillis();
         // 保留壁纸: the wallpaper is the user's own throughout. Sent as the way out, so a cover
         // already up - the style switched with cover mode on - fades back to the wallpaper, and
@@ -116,11 +120,11 @@ public final class CoverPush {
         // does not hold both ends of the fade - after its own restart, most of all. Never with
         // the display off: the frames would be composed and uploaded into a screen nobody is
         // looking at, and the clock is not springing either.
-        out.putExtra("fade", Settings.FADE_WALLPAPER.on() && Main.screenOn());
+        out.putExtra("fade", !detail && Settings.FADE_WALLPAPER.on() && Main.screenOn());
         if (!on) {
             MotionCover.onCoverOff();
             CoverCardLayer.clear();
-            if (Main.sVideoWallpaper) showVideoCover(ctx, false, null, null, 0);
+            if (Main.sVideoWallpaper) showVideoCover(ctx, false, null, null, 0, -1);
             out.putExtra("off", true);
             ProbeGuard.send(ctx, out);
             // The wallpaper process keeps what was up for 30s more (WallpaperArt.composedLater).
@@ -142,7 +146,7 @@ public final class CoverPush {
         }
         if (art == null) { Xp.log(Main.TAG + "pushart: no album art"); return; }
         if (Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD) CoverCardLayer.publish(art);
-        MotionCover.onCover(Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD);
+        if (!detail) MotionCover.onCover(Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD);
         int w = Main.sScreenW, h = Main.sScreenH;
         if (!Main.sVideoWallpaper && Main.sWpComposes) {
             // The source goes over instead of the composed picture, and the wallpaper process
@@ -176,7 +180,12 @@ public final class CoverPush {
             if (shared != null) {
                 out.putExtra("src", shared);
                 out.putExtra("tsent", android.os.SystemClock.uptimeMillis());
+                if (gen != Main.sPushGen || !Main.sCoverMode) return;
                 ProbeGuard.send(ctx, out);
+                if (detail) {
+                    Xp.log(Main.TAG + "HD wallpaper source " + src.getWidth() + "x" + src.getHeight());
+                    return; // The same artwork: leave the shade and clock palette alone.
+                }
                 long sent = android.os.SystemClock.uptimeMillis();
                 // Still composed here, but now after the send: the clock's tint and the shade
                 // both need the picture, and neither of them is what the user is waiting on.
@@ -233,7 +242,7 @@ public final class CoverPush {
             Xp.w(Main.TAG + "composeWallpaper failed, no cover this round: " + t);
             return;
         }
-        publishTint(AodColour.measureCover(full, 1f), gen);
+        if (!detail) publishTint(AodColour.measureCover(full, 1f), gen);
         if (frostTask != null) {
             // Up before the JPEG: the view is this process's own, and only reads `full`, which
             // the encode below only reads too.
@@ -243,7 +252,7 @@ public final class CoverPush {
             } catch (Throwable t) {
                 Xp.w(Main.TAG + "frosted video cover failed: " + t);
             }
-            showVideoCover(ctx, true, full, frosted, artPrint(art));
+            showVideoCover(ctx, true, full, frosted, detail ? sShownArtPrint : artPrint(art), detail ? gen : -1);
         }
         long tc = android.os.SystemClock.uptimeMillis();
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
@@ -257,7 +266,7 @@ public final class CoverPush {
         } while (jpg.length > 700 * 1024 && q > 25);
         // The cover video's own crossfade is built in the wallpaper process out of this, so
         // whether to ask for it has to travel with the push. See Settings.VIDEO_FADE.
-        out.putExtra("vfade", Settings.VIDEO_FADE.on());
+        out.putExtra("vfade", !detail && Settings.VIDEO_FADE.on());
         // By path, not by value, and that is not an optimisation.
         //
         // Measured on this phone: the largest cover in the library composes to 612KB, the
@@ -271,6 +280,10 @@ public final class CoverPush {
         //
         // The byte path stays as the fallback: a build whose SELinux refuses the write still
         // has to work, and that is what it worked with before.
+        if (detail && (gen != Main.sPushGen || !Main.sCoverMode)) {
+            if (!Main.sVideoWallpaper) full.recycle();
+            return;
+        }
         String shared = writeSharedArt(jpg);
         if (shared != null) out.putExtra("file", shared);
         else out.putExtra("jpg", jpg);
@@ -278,11 +291,11 @@ public final class CoverPush {
         out.putExtra("tsent", android.os.SystemClock.uptimeMillis());
         ProbeGuard.send(ctx, out);
         // After the send: the shade's background is not what anyone is waiting on.
-        ShadeLayer.setArt(art);
+        if (!detail) ShadeLayer.setArt(art);
         Xp.log(Main.TAG + "pushart " + w + "x" + h + " bias=" + Settings.BIAS.get()
                 + " as " + jpg.length + "B jpeg, draw " + (tc - t0) + "ms encode "
                 + (android.os.SystemClock.uptimeMillis() - tc) + "ms");
-        PaletteThrottle.INSTANCE.retriggerSoon(PALETTE_AFTER_PUSH_MS);
+        if (!detail) PaletteThrottle.INSTANCE.retriggerSoon(PALETTE_AFTER_PUSH_MS);
 
         // On the video path `full` went to the view above, which owns it now.
         if (!Main.sVideoWallpaper) full.recycle();
@@ -310,7 +323,7 @@ public final class CoverPush {
      */
     @WorkerThread
     private static void showVideoCover(Context ctx, boolean on, final Bitmap full,
-                                       final Bitmap frosted, final int artPrint) {
+                                       final Bitmap frosted, final int artPrint, final int detailGen) {
         if (on && full == null) {
             Xp.log(Main.TAG + "video cover: no album art");
             if (frosted != null) frosted.recycle();
@@ -320,6 +333,11 @@ public final class CoverPush {
             @Override
             public void run() {
                 try {
+                    if (detailGen >= 0 && (detailGen != Main.sPushGen || !Main.sCoverMode)) {
+                        full.recycle();
+                        if (frosted != null) frosted.recycle();
+                        return;
+                    }
                     if (!on) {
                         // Keep the wallpaper's cut-out subject hidden until the fade ends.
                         // Restoring it while the fade waits for the wallpaper reload draws it
@@ -1276,6 +1294,7 @@ public final class CoverPush {
         KeptTint(String key, int color) { this.key = key; this.color = color; }
     }
     private static volatile KeptTint keptTint;
+    private static boolean fullCover() { return Settings.COVER_STYLE.get().mode == CoverCardStyle.FULL; }
     private static boolean cardMode() { return Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD; }
 
     /** Worker only. Keep the small composition so a different clock band can be sampled cheaply. */
@@ -1611,12 +1630,14 @@ public final class CoverPush {
                     return;
                 }
                 boolean last = attempt >= ART_TRIES - 1;
+                String track = Main.sTrackKey;
+                HdArtwork.Source[] source = new HdArtwork.Source[1];
                 int[] sessionBits = new int[1];
                 android.os.Trace.beginSection("MC push.read");
                 Bitmap art;
                 int print;
                 try {
-                    art = AlbumArt.albumArt(ctx, last || allowCard, sessionBits);
+                    art = AlbumArt.albumArt(ctx, last || allowCard, sessionBits, source);
                     print = art == null ? 0 : artPrint(art);
                 } finally {
                     android.os.Trace.endSection();
@@ -1652,11 +1673,6 @@ public final class CoverPush {
                     tryPushArt(ctx, attempt + 1, fresh, gen, allowCard || bare);
                     return;
                 }
-                if (stale) {
-                    // The next track off the same album really does have the same cover.
-                    Xp.log(Main.TAG + "same artwork as the last track, wallpaper left alone");
-                    return;
-                }
                 if (worse) {
                     // Waiting the tries out was the point: the session's own copy is often a
                     // moment behind the card's. It did not turn up, and the wallpaper keeps the
@@ -1669,6 +1685,29 @@ public final class CoverPush {
                 // Only when something is really going out. A push with no art leaves the
                 // wallpaper showing what it already showed, and recording 0 here would claim it
                 // was empty and disarm the stale-art check on the next track change.
+                int[] thumb = null;
+                int w = art == null ? 0 : art.getWidth(), h = art == null ? 0 : art.getHeight();
+                HdArtwork.Source hd = source[0];
+                if (art != null && hd != null && !BilibiliMediaPolicy.isBilibili(hd.pkg)
+                        && (hd.uri != null || hd.kugou()) && fullCover()
+                        && ArtworkQuality.undersized(w, Main.sScreenW)) {
+                    try { thumb = HdArtwork.grid(art); }
+                    catch (RuntimeException | OutOfMemoryError e) { Xp.w(Main.TAG + "could not sample cover: " + e); }
+                    if (thumb != null) {
+                        Bitmap cached = HdArtwork.cached(hd, w, h, thumb);
+                        if (cached != null) { art = cached; thumb = null; }
+                    }
+                }
+                if (stale) {
+                    // A late session identity can supersede an HD request even though the same
+                    // thumbnail is already on screen. Keep it there and resume only the upgrade.
+                    if (art.getWidth() > w) {
+                        applyDetail(ctx, art, gen, track);
+                    } else if (thumb != null && ArtworkQuality.undersized(sArtW, Main.sScreenW)) {
+                        requestDetail(ctx, hd, w, h, thumb, gen, track);
+                    }
+                    return;
+                }
                 if (art != null) {
                     sArtPrint = print;
                     sArtW = art.getWidth();
@@ -1688,8 +1727,28 @@ public final class CoverPush {
                     return;
                 }
                 pushArtToWallpaper(ctx, true, art, gen);
+                if (thumb != null) requestDetail(ctx, hd, w, h, thumb, gen, track);
             }
         }, attempt == 0 ? 0L : ART_RETRY_MS);
+    }
+
+    private static void requestDetail(Context ctx, HdArtwork.Source source, int w, int h,
+                                      int[] thumb, int gen, String track) {
+        if (gen != Main.sPushGen) return;
+        long afterFade = android.os.SystemClock.uptimeMillis()
+                + Math.max(1200L, Main.fadeMsFor(Settings.SPRING.get())) + 200L;
+        HdArtwork.request(ctx, source, w, h, thumb, gen, track, image ->
+                Main.worker().postAtTime(() -> applyDetail(ctx, image, gen, track), afterFade));
+    }
+
+    private static void applyDetail(Context ctx, Bitmap image, int gen, String track) {
+        if (!Gen.live() || gen != Main.sPushGen || !track.equals(Main.sTrackKey)
+                || !Main.sCoverMode || !fullCover() || sArtW >= image.getWidth()) return;
+        pushArtToWallpaper(ctx, true, image, gen, true);
+        if (gen == Main.sPushGen) {
+            sArtW = image.getWidth(); sArtH = image.getHeight();
+            sArtLong = Math.max(sArtW, sArtH);
+        }
     }
 
     /**

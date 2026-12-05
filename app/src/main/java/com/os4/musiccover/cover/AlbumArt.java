@@ -53,6 +53,10 @@ public final class AlbumArt {
      * coming, -2 is one that never will, and this is the only place that sees the difference.
      */
     public static Bitmap albumArt(Context ctx, boolean allowCard, int[] sessionBits) {
+        return albumArt(ctx, allowCard, sessionBits, null);
+    }
+
+    static Bitmap albumArt(Context ctx, boolean allowCard, int[] sessionBits, HdArtwork.Source[] source) {
         if (sessionBits != null) sessionBits[0] = -1;
         // The card's own session first: the media card is the switch, and when it shows a paused
         // player while another one plays (a carousel module's pick, KeiMi's) the ranking below
@@ -63,6 +67,7 @@ public final class AlbumArt {
         if (c != null) {
             MediaMetadata md = c.getMetadata();
             if (md != null) {
+                if (source != null) source[0] = new HdArtwork.Source(c.getPackageName(), md);
                 Bitmap b = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
                 if (b == null) b = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
                 if (b == null && md.getDescription() != null) {

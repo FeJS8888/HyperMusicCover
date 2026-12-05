@@ -91,6 +91,10 @@ public final class Http {
      * a GET; `headers` are name, value pairs. Null body and code 0 when nothing arrived.
      */
     public static Raw request(String url, String tag, String postBody, String... headers) {
+        return requestLimited(url, tag, Integer.MAX_VALUE, postBody, headers);
+    }
+
+    public static Raw requestLimited(String url, String tag, int maxBytes, String postBody, String... headers) {
         long started = android.os.SystemClock.uptimeMillis();
         HttpURLConnection conn = null;
         try {
@@ -117,7 +121,7 @@ public final class Http {
                 conn.disconnect();
                 return new Raw(null, code);
             }
-            return new Raw(bytes(conn.getInputStream()), 200);
+            return new Raw(bytes(conn.getInputStream(), maxBytes), 200);
         } catch (Throwable t) {
             Xp.w("[" + tag + "] request failed after "
                     + (android.os.SystemClock.uptimeMillis() - started) + "ms: " + t);
@@ -155,19 +159,19 @@ public final class Http {
     }
 
     private static String read(InputStream in) throws Exception {
-        return new String(bytes(in), "UTF-8");
+        return new String(bytes(in, Integer.MAX_VALUE), "UTF-8");
     }
 
-    private static byte[] bytes(InputStream in) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(32768);
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            out.write(buf, 0, n);
+    private static byte[] bytes(InputStream in, int limit) throws Exception {
+        try (InputStream stream = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(32768);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = stream.read(buf)) > 0) {
+                if (n > limit - out.size()) throw new java.io.IOException("response too large");
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
         }
-        // Read to the end and closed, not disconnected: that is the condition for the socket to
-        // go back to the pool rather than be thrown away.
-        in.close();
-        return out.toByteArray();
     }
 }
