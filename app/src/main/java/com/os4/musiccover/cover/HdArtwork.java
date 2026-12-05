@@ -2,6 +2,7 @@ package com.os4.musiccover.cover;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.media.MediaMetadata;
 import android.net.Uri;
@@ -12,6 +13,8 @@ import com.os4.musiccover.Main;
 import com.os4.musiccover.Xp;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.File;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 
 /** Resolves a better copy off the cover worker. At most one running and one pending lookup. */
@@ -92,19 +95,39 @@ final class HdArtwork {
     static synchronized void request(Context ctx, Source s, int w, int h, int[] thumb,
                                     int gen, String track, Ready ready) {
         String key = s.cacheKey() + '|' + s.id + '|' + s.uri + '|' + java.util.Arrays.hashCode(thumb);
-        Long retry = missed.get(key);
-        if (retry != null && SystemClock.uptimeMillis() < retry) return;
         pending = () -> {
             if (!active(gen,track)) return;
             Bitmap image = cached(s,w,h,thumb);
+            ArtworkDiskCache disk = null;
             if (image == null) {
+                try {
+                    disk = new ArtworkDiskCache(new File(ctx.getCacheDir(), "mc-hd-art-v1"));
+                    image = readCached(disk,s,w,h,thumb);
+                } catch (RuntimeException e) { Xp.w(TAG + " cache read: " + e); }
+            }
+            if (!active(gen,track)) return;
+            boolean fetched = false;
+            if (image == null) {
+                synchronized (HdArtwork.class) {
+                    Long retry = missed.get(key);
+                    if (retry != null && SystemClock.uptimeMillis() < retry) return;
+                }
                 image = validate(read(ctx,s.uri),w,h,thumb,s);
                 if (image == null && s.kugou() && active(gen,track))
                     image = validate(read(ctx,kugouUrl(s)),w,h,thumb,s);
+                fetched = image != null;
             }
-            if (!active(gen,track)) return;
-            if (image != null) ready.accept(image);
-            else synchronized (HdArtwork.class) {
+            if (image != null) {
+                if (active(gen,track)) ready.accept(image);
+                if (fetched && disk != null) {
+                    Bitmap verified = image;
+                    try {
+                        disk.write(s.cacheKey(), out -> verified.compress(Bitmap.CompressFormat.PNG, 100, out));
+                        Xp.log(TAG + " cached on disk for " + s.id);
+                    } catch (IOException | RuntimeException e) { Xp.w(TAG + " cache write: " + e); }
+                }
+            } else synchronized (HdArtwork.class) {
+                if (!active(gen,track)) return;
                 missed.put(key, SystemClock.uptimeMillis() + 60_000);
                 if (missed.size() > 12) missed.remove(missed.keySet().iterator().next());
             }
@@ -121,6 +144,25 @@ final class HdArtwork {
                 try { task.run(); } catch (Exception | OutOfMemoryError e) { Xp.w(TAG + ": " + e); }
             }
         });
+    }
+    private static Bitmap readCached(ArtworkDiskCache disk, Source s, int w, int h, int[] thumb) {
+        File file = disk.find(s.cacheKey());
+        if (file == null) return null;
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || Math.max(bounds.outWidth, bounds.outHeight) > 1600) {
+            file.delete();
+            return null;
+        }
+        if (!ArtworkQuality.improves(w,h,bounds.outWidth,bounds.outHeight)) return null;
+        Bitmap decoded = BitmapFactory.decodeFile(file.getPath());
+        if (decoded == null) { file.delete(); return null; }
+        Bitmap image = validate(decoded,w,h,thumb,s);
+        if (image == null) { decoded.recycle(); return null; }
+        file.setLastModified(System.currentTimeMillis());
+        Xp.log(TAG + " disk hit for " + s.id);
+        return image;
     }
     private static Bitmap validate(Bitmap image, int w, int h, int[] thumb, Source s) {
         if (image == null || !ArtworkQuality.improves(w,h,image.getWidth(),image.getHeight())) return null;

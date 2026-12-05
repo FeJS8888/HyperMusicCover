@@ -120,7 +120,7 @@ public final class CoverPush {
         // does not hold both ends of the fade - after its own restart, most of all. Never with
         // the display off: the frames would be composed and uploaded into a screen nobody is
         // looking at, and the clock is not springing either.
-        out.putExtra("fade", !detail && Settings.FADE_WALLPAPER.on() && Main.screenOn());
+        out.putExtra("fade", Settings.FADE_WALLPAPER.on() && Main.screenOn());
         if (!on) {
             MotionCover.onCoverOff();
             CoverCardLayer.clear();
@@ -266,7 +266,7 @@ public final class CoverPush {
         } while (jpg.length > 700 * 1024 && q > 25);
         // The cover video's own crossfade is built in the wallpaper process out of this, so
         // whether to ask for it has to travel with the push. See Settings.VIDEO_FADE.
-        out.putExtra("vfade", !detail && Settings.VIDEO_FADE.on());
+        out.putExtra("vfade", Settings.VIDEO_FADE.on() && (!detail || Main.screenOn()));
         // By path, not by value, and that is not an optimisation.
         //
         // Measured on this phone: the largest cover in the library composes to 612KB, the
@@ -403,11 +403,12 @@ public final class CoverPush {
                     // desktop) never moves: the old bitmaps are given back on a timer all the
                     // same, and the first frame after the wake drew the recycled layer 0 - a
                     // SystemUI crash. Hidden, there is nothing to fade, so the new one just goes on.
-                    boolean swap = !isNew && artChanged && sCoverFadingOut == null
+                    boolean detailFade = detailGen >= 0 && Main.screenOn() && Settings.FADE_WALLPAPER.on();
+                    boolean swap = !isNew && (artChanged || detailFade) && sCoverFadingOut == null
                             && sCoverFadeWaitMs <= 0 && iv.getAlpha() > 0f && iv.isShown()
                             && oldShown != null && !oldShown.isRecycled();
                     if (swap) {
-                        armCoverSwap(iv, oldShown, target, oldSharp, oldBlur, full, frosted);
+                        armCoverSwap(iv, oldShown, target, oldSharp, oldBlur, full, frosted, detailFade);
                     } else {
                         iv.setImageBitmap(target);
                         recycleUnless(oldSharp, full, frosted);
@@ -473,7 +474,7 @@ public final class CoverPush {
                                         if (Main.sVideoCoverBlurred && Main.sCover == iv
                                                 && Main.sCoverBitmap == sharp) {
                                             Main.sCoverBlurBitmap = f;
-                                            applyVideoCoverCrossfade(iv, sharp, f, true);
+                                            applyVideoCoverCrossfade(iv, sharp, f, true, false);
                                         } else if (f != null) {
                                             f.recycle();
                                         }
@@ -488,12 +489,12 @@ public final class CoverPush {
                 }
                 Bitmap from = blur ? sharp : (frosted != null ? frosted : sharp);
                 Bitmap to = blur ? (frosted != null ? frosted : sharp) : sharp;
-                applyVideoCoverCrossfade(iv, from, to, blur);
+                applyVideoCoverCrossfade(iv, from, to, blur, false);
             }
         });
     }
 
-    private static void applyVideoCoverCrossfade(ImageView iv, Bitmap from, Bitmap to, boolean blur) {
+    private static void applyVideoCoverCrossfade(ImageView iv, Bitmap from, Bitmap to, boolean blur, boolean detail) {
         if (iv == null || from == null || to == null || from == to || from.isRecycled() || to.isRecycled()) {
             if (iv != null && to != null && !to.isRecycled()) iv.setImageBitmap(to);
             return;
@@ -505,7 +506,8 @@ public final class CoverPush {
             };
             android.graphics.drawable.TransitionDrawable td =
                     new android.graphics.drawable.TransitionDrawable(layers);
-            td.setCrossFadeEnabled(true);
+            // Keep the thumbnail opaque underneath the incoming detail, so the video cannot show through.
+            td.setCrossFadeEnabled(!detail);
             iv.setImageDrawable(td);
             int dur = Math.max(150, Math.min(500, (int) coverFadeMs()));
             td.startTransition(dur);
@@ -1030,12 +1032,12 @@ public final class CoverPush {
      */
     private static void armCoverSwap(final ImageView iv, final Bitmap from, final Bitmap to,
                                      final Bitmap oldSharp, final Bitmap oldBlur,
-                                     final Bitmap full, final Bitmap frosted) {
+                                     final Bitmap full, final Bitmap frosted, final boolean detail) {
         final Runnable run = () -> {
             if (Main.sCover != iv || from.isRecycled() || to.isRecycled()) {
                 if (!to.isRecycled()) iv.setImageBitmap(to);
             } else {
-                applyVideoCoverCrossfade(iv, from, to, Main.sVideoCoverBlurred);
+                applyVideoCoverCrossfade(iv, from, to, Main.sVideoCoverBlurred, detail);
             }
             final long dur = Math.max(150, Math.min(500, coverFadeMs())) + 100L;
             Gen.postDelayedOn(iv, () -> {
@@ -1058,7 +1060,7 @@ public final class CoverPush {
         }
         sCoverFadeArmedAt = android.os.SystemClock.uptimeMillis();
         Main.main().removeCallbacks(sCoverFadeTimeout);
-        sCoverFadeWaiting = Settings.FADE_MODE.get() == Main.FADE_MODE_HOLD;
+        sCoverFadeWaiting = !detail && Settings.FADE_MODE.get() == Main.FADE_MODE_HOLD;
         if (!sCoverFadeWaiting) {
             releaseOwedSwap();
             return;
