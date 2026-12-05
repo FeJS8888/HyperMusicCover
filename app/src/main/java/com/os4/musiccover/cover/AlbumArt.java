@@ -73,6 +73,13 @@ public final class AlbumArt {
                 if (b == null && md.getDescription() != null) {
                     b = md.getDescription().getIconBitmap();
                 }
+                if (source != null && CoverPush.fullCover()) {
+                    Bitmap saved = HdArtwork.firstCover(ctx,source[0],b);
+                    if (saved != null) {
+                        if (sessionBits != null) sessionBits[0] = 1;
+                        return saved;
+                    }
+                }
                 if (b != null) {
                     if (sessionBits != null) sessionBits[0] = 1;
                     Xp.log(Main.TAG + "album art from " + c.getPackageName()

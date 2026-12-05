@@ -49,4 +49,31 @@ public class ArtworkDiskCacheTest {
         cache.write("a", out -> { out.write(8); return true; });
         assertNotNull(cache.find("a"));
     }
+    @Test public void songArchiveKeepsOlderTracksAcrossReopensEvenOverAggregateLimit() throws Exception {
+        File dir = temp.newFolder();
+        for (int i = 0; i < 8; i++) {
+            int value = i;
+            ArtworkDiskCache.songArchive(dir, 3).write("song"+i, out -> {
+                out.write(new byte[]{1,2,(byte)value}); return true;
+            });
+        }
+        ArtworkDiskCache reopened = ArtworkDiskCache.songArchive(dir, 3);
+        for (int i = 0; i < 8; i++) assertArrayEquals(new byte[]{1,2,(byte)i},
+                Files.readAllBytes(reopened.find("song"+i).toPath()));
+    }
+
+    @Test public void trackIdsAreScopedToPlayerAndIndependentOfAlbumMetadata() {
+        String key = SongArtworkKey.of("a","17","song","artist","collection",123);
+        assertEquals(key,SongArtworkKey.of("a","17",null,null,null,0));
+        assertNotEquals(key,SongArtworkKey.of("b","17","song","artist","collection",123));
+        assertNotEquals(key,SongArtworkKey.of("a","18","song","artist","collection",123));
+    }
+
+    @Test public void ambiguousOrMissingSongMetadataNeverAliasesAnAlbum() {
+        assertNull(SongArtworkKey.of("a",null,null,null,"collection",0));
+        assertNull(SongArtworkKey.of("a",null,"song",null,null,0));
+        assertNotEquals(SongArtworkKey.of("a",null,"one|two","three","collection",42),
+                SongArtworkKey.of("a",null,"one","two|three","collection",42));
+    }
+
 }

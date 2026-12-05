@@ -16,9 +16,23 @@ import java.util.Comparator;
 final class ArtworkDiskCache {
     private final File directory;
     private final long limit;
+    private final boolean keepSongs;
+    private static final java.util.Set<File> swept = new java.util.HashSet<>();
+
+    static ArtworkDiskCache songArchive(File directory) {
+        // A per-file sanity limit, never an aggregate eviction policy for the song library.
+        return songArchive(directory, 16L * 1024 * 1024);
+    }
+    static ArtworkDiskCache songArchive(File directory, long maxFileBytes) {
+        return new ArtworkDiskCache(directory,maxFileBytes,true);
+    }
 
     ArtworkDiskCache(File directory) { this(directory, 48L * 1024 * 1024); }
     ArtworkDiskCache(File directory, long limit) {
+        this(directory, limit, false);
+    }
+    private ArtworkDiskCache(File directory, long limit, boolean keepSongs) {
+        this.keepSongs = keepSongs;
         this.directory = directory;
         this.limit = limit;
     }
@@ -49,9 +63,9 @@ final class ArtworkDiskCache {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
             throw new IOException("Cannot create artwork cache");
         // A hot reload can briefly leave the old generation finishing its encode.
-        File[] partials = directory.listFiles((dir, name) -> name.endsWith(".tmp"));
-        long stale = System.currentTimeMillis() - 3_600_000L;
-        if (partials != null) for (File file : partials) if (file.lastModified() < stale) file.delete();
+        boolean sweep;
+        synchronized (swept) { sweep = swept.add(directory); }
+        if (sweep) cleanOldPartials();
         File tmp = File.createTempFile("pending", ".tmp", directory);
         try {
             try (OutputStream out = new FileOutputStream(tmp)) {
@@ -61,6 +75,7 @@ final class ArtworkDiskCache {
             Files.move(tmp.toPath(), entry(key).toPath(), StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
         } finally { tmp.delete(); }
+        if (keepSongs) return;
         File[] images = directory.listFiles((dir, name) -> name.endsWith(".png"));
         if (images == null) return;
         long total = 0;
@@ -73,4 +88,10 @@ final class ArtworkDiskCache {
             if (total <= limit) break;
         }
     }
+    private void cleanOldPartials() {
+        File[] partials = directory.listFiles((dir, name) -> name.endsWith(".tmp"));
+        long stale = System.currentTimeMillis() - 3_600_000L;
+        if (partials != null) for (File file : partials) if (file.lastModified() < stale) file.delete();
+    }
+
 }

@@ -1269,7 +1269,8 @@ public final class CoverPush {
         // What the queue says is coming. Null for a player that publishes no queue, or a track
         // whose artwork has not been fetched yet - and then this does nothing and the cover waits
         // for the player exactly as it used to.
-        final Bitmap art = Prefetch.take(dir);
+        final String[] song = new String[1];
+        final Bitmap art = Prefetch.take(dir,song);
         if (art == null) return;
         final Context ctx = Main.sAppCtx;
         if (ctx == null) return;
@@ -1284,7 +1285,9 @@ public final class CoverPush {
             @Override
             public void run() {
                 if (gen != Main.sPushGen) return;
-                pushArtToWallpaper(ctx, true, art, gen);
+                Bitmap saved = fullCover() ? HdArtwork.saved(ctx,song[0]) : null;
+                if (gen != Main.sPushGen || !Main.sCoverMode) return;
+                pushArtToWallpaper(ctx, true, saved != null ? saved : art, gen);
             }
         });
     }
@@ -1301,7 +1304,7 @@ public final class CoverPush {
         KeptTint(String key, int color) { this.key = key; this.color = color; }
     }
     private static volatile KeptTint keptTint;
-    private static boolean fullCover() { return Settings.COVER_STYLE.get().mode == CoverCardStyle.FULL; }
+    static boolean fullCover() { return Settings.COVER_STYLE.get().mode == CoverCardStyle.FULL; }
     private static boolean cardMode() { return Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD; }
 
     /** Worker only. Keep the small composition so a different clock band can be sampled cheaply. */
@@ -1403,6 +1406,7 @@ public final class CoverPush {
      * thread too, by the tap's own message (sendKeptFirst).
      */
     private static volatile String sPreKey = "";
+    private static volatile String sPreSavedSong;
     private static volatile long sPreAt;
     /**
      * The picture the wallpaper process has kept, as far as this side knows: its key, the song
@@ -1449,13 +1453,18 @@ public final class CoverPush {
                 try {
                     // The session's own bitmap only: the card lags a track change and can still
                     // be the last album, and a guess that misses is work for nothing.
-                    Bitmap art = AlbumArt.albumArt(ctx, false);
+                    HdArtwork.Source[] source = new HdArtwork.Source[1];
+                    Bitmap art = AlbumArt.albumArt(ctx, false, null, source);
                     if (art == null) return;
                     int w = Main.sScreenW, h = Main.sScreenH;
                     boolean card = Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD;
                     String key = preKey(art, w, h, card);
                     long now = android.os.SystemClock.uptimeMillis();
-                    if (key.equals(sPreKey) && now - sPreAt < PRE_RESEND_MS) return;
+                    String savedSong = source[0] != null && source[0].restored ? source[0].song : null;
+                    if (key.equals(sPreKey) && now - sPreAt < PRE_RESEND_MS) {
+                        sPreSavedSong = savedSong;
+                        return;
+                    }
                     Bitmap src = CoverCompose.prepareSource(art, w);
                     java.io.File f = new java.io.File(SHARE_DIR, SHARE_PRE_SOURCE);
                     CoverCompose.writeSource(f, src, w, h, Settings.BIAS.get());
@@ -1464,6 +1473,7 @@ public final class CoverPush {
                     out.putExtra("cardmode", card);
                     out.putExtra("prekey", key);
                     ProbeGuard.send(ctx, out);
+                    sPreSavedSong = savedSong;
                     sPreKey = key;
                     sPreAt = now;
                     noteKept(key, layoutKey(w, h, card), now + KEPT_AFTER_PRE_MS);
@@ -1515,7 +1525,16 @@ public final class CoverPush {
         Context ctx = Main.sAppCtx;
         if (ctx == null || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return;
         if (!hasActiveKeptCover()) return;
+        // A title-only hint can belong to another recording, or to a thumbnail from before
+        // the HD download finished. Let the worker select the exact song and reuse preSourceFor.
         String key = sKeptKey;
+        if (fullCover()) {
+            String preparedSong = sPreSavedSong;
+            android.media.session.MediaController player = Main.watched();
+            android.media.MediaMetadata metadata = player == null ? null : player.getMetadata();
+            if (metadata == null || preparedSong == null || !key.equals(sPreKey)
+                    || !preparedSong.equals(new HdArtwork.Source(player.getPackageName(),metadata).song)) return;
+        }
         KeptTint tint = keptTint;
         if (tint != null && key.equals(tint.key)) ClockInkFade.artwork(tint.color);
         boolean card = Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD;
@@ -1649,6 +1668,7 @@ public final class CoverPush {
                 } finally {
                     android.os.Trace.endSection();
                 }
+                if (gen != Main.sPushGen || !Main.sCoverMode) return;
                 boolean stale = fresh && art != null && sArtPrint != 0 && print == sArtPrint;
                 // The same track, and the copy being offered is smaller than the one already on
                 // the wallpaper. Only on a fresh push: a non-fresh one is an explicit "hand it
@@ -1695,20 +1715,16 @@ public final class CoverPush {
                 int[] thumb = null;
                 int w = art == null ? 0 : art.getWidth(), h = art == null ? 0 : art.getHeight();
                 HdArtwork.Source hd = source[0];
-                if (art != null && hd != null && !BilibiliMediaPolicy.isBilibili(hd.pkg)
+                if (art != null && hd != null && !hd.restored && !BilibiliMediaPolicy.isBilibili(hd.pkg)
                         && (hd.uri != null || hd.kugou()) && fullCover()
                         && ArtworkQuality.undersized(w, Main.sScreenW)) {
                     try { thumb = HdArtwork.grid(art); }
                     catch (RuntimeException | OutOfMemoryError e) { Xp.w(Main.TAG + "could not sample cover: " + e); }
-                    if (thumb != null) {
-                        Bitmap cached = HdArtwork.cached(hd, w, h, thumb);
-                        if (cached != null) { art = cached; thumb = null; }
-                    }
                 }
                 if (stale) {
                     // A late session identity can supersede an HD request even though the same
                     // thumbnail is already on screen. Keep it there and resume only the upgrade.
-                    if (art.getWidth() > w) {
+                    if (hd != null && hd.restored && art.getWidth() > sArtW) {
                         applyDetail(ctx, art, gen, track);
                     } else if (thumb != null && ArtworkQuality.undersized(sArtW, Main.sScreenW)) {
                         requestDetail(ctx, hd, w, h, thumb, gen, track);
@@ -1735,6 +1751,10 @@ public final class CoverPush {
                 }
                 pushArtToWallpaper(ctx, true, art, gen);
                 if (thumb != null) requestDetail(ctx, hd, w, h, thumb, gen, track);
+                else if (fullCover() && art != null && hd != null && !hd.restored && sessionBits[0] == 1
+                        && Main.sScreenW > 0 && !ArtworkQuality.undersized(w, Main.sScreenW)) {
+                    HdArtwork.save(ctx,hd,art);
+                }
             }
         }, attempt == 0 ? 0L : ART_RETRY_MS);
     }
@@ -1753,6 +1773,7 @@ public final class CoverPush {
                 || !Main.sCoverMode || !fullCover() || sArtW >= image.getWidth()) return;
         pushArtToWallpaper(ctx, true, image, gen, true);
         if (gen == Main.sPushGen) {
+            sArtPrint = artPrint(image);
             sArtW = image.getWidth(); sArtH = image.getHeight();
             sArtLong = Math.max(sArtW, sArtH);
         }

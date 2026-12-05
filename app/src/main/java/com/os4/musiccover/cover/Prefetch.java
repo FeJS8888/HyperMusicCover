@@ -219,9 +219,9 @@ public final class Prefetch {
      *
      * Called on the thread that asked for the skip, so it only reads what is already in hand.
      */
-    static Bitmap take(int dir) {
+    static Bitmap take(int dir, String[] song) {
         if (dir < 0) {
-            Bitmap back = takeBack();
+            Bitmap back = takeBack(song);
             if (back != null) return back;
         }
         List<Item> items = sItems;
@@ -240,6 +240,9 @@ public final class Prefetch {
             b = CACHE.get(it.icon.toString());
         }
         if (b == null || b.isRecycled()) return null;
+        // Without a stable ID, a small predicted icon could flash before a saved full cover.
+        song[0] = SongArtworkKey.of(sPkg,it.mediaId,null,null,null,0);
+        if (song[0] == null && CoverPush.fullCover() && ArtworkQuality.undersized(b.getWidth(),Main.sScreenW)) return null;
         // Moved here and now, so a second press within the burst predicts from the new place
         // rather than from where the player still thinks it is.
         sIndex = want;
@@ -263,7 +266,7 @@ public final class Prefetch {
      * A skip back, answered from the tracks this has seen play rather than from the queue, which
      * does not hold them. Null past RESTART_MS, where the press restarts the track instead.
      */
-    private static Bitmap takeBack() {
+    private static Bitmap takeBack(String[] song) {
         if (positionMs() > RESTART_MS) return null;
         Item it;
         synchronized (sHistory) {
@@ -278,6 +281,9 @@ public final class Prefetch {
             b = CACHE.get(it.icon.toString());
         }
         if (b == null || b.isRecycled()) return null;
+        // Without a stable ID, a small predicted icon could flash before a saved full cover.
+        song[0] = SongArtworkKey.of(sPkg,it.mediaId,null,null,null,0);
+        if (song[0] == null && CoverPush.fullCover() && ArtworkQuality.undersized(b.getWidth(),Main.sScreenW)) return null;
         synchronized (sHistory) {
             sBackDepth++;
         }

@@ -23,6 +23,8 @@ final class HdArtwork {
     private static final int GRID = 24;
     static final class Source {
         final String pkg, uri, title, artist, album, id;
+        final String song;
+        boolean restored;
         Source(String pkg, MediaMetadata md) {
             this.pkg = pkg;
             uri = AlbumArt.artworkUri(md);
@@ -30,6 +32,7 @@ final class HdArtwork {
             artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST);
             album = md.getString(MediaMetadata.METADATA_KEY_ALBUM);
             id = md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
+            song = SongArtworkKey.of(pkg,id,title,artist,album,md.getLong(MediaMetadata.METADATA_KEY_DURATION));
         }
         boolean kugou() {
             return ("com.kugou.android.lite".equals(pkg) || "com.kugou.android".equals(pkg))
@@ -37,11 +40,7 @@ final class HdArtwork {
         }
         String cacheKey() { return pkg + "|" + (album != null && !album.isEmpty() ? album : uri != null ? uri : id); }
     }
-    private static final class Entry {
-        final Bitmap image; final int[] grid;
-        Entry(Bitmap image, int[] grid) { this.image = image; this.grid = grid; }
-    }
-    private static final LinkedHashMap<String, Entry> cache = new LinkedHashMap<>(4, .75f, true);
+    private static final LinkedHashMap<String, Bitmap> cache = new LinkedHashMap<>(4, .75f, true);
     private static final LinkedHashMap<String, Long> missed = new LinkedHashMap<>();
     private static Runnable pending;
     private static boolean running;
@@ -79,14 +78,70 @@ final class HdArtwork {
         } finally { if (src != image) src.recycle(); }
     }
 
-    static synchronized Bitmap cached(Source s, int w, int h, int[] thumb) {
-        Entry e = cache.get(s.cacheKey());
-        return e != null && ArtworkQuality.improves(w,h,e.image.getWidth(),e.image.getHeight())
-                && ArtworkQuality.matches(thumb,e.grid) ? e.image : null;
-    }
-    private static synchronized void remember(Source s, Bitmap image, int[] grid) {
-        cache.put(s.cacheKey(), new Entry(image, grid));
+    private static synchronized Bitmap memory(String song) { return cache.get(song); }
+    private static synchronized void remember(String song, Bitmap image) {
+        if (song == null) return;
+        cache.put(song, image);
         while (cache.size() > 2) cache.remove(cache.keySet().iterator().next());
+    }
+    private static ArtworkDiskCache archive(Context ctx) {
+        return ArtworkDiskCache.songArchive(new File(ctx.getNoBackupFilesDir(), "mc-song-art-v1"));
+    }
+    // Workers only. A confirmed song can restore its image even without a thumbnail or URI.
+    static Bitmap saved(Context ctx, String song) {
+        if (song == null) return null;
+        Bitmap hit = memory(song);
+        if (hit != null) return hit;
+        try {
+            File file = archive(ctx).find(song);
+            if (file == null) return null;
+            hit = decode(file);
+            if (hit != null) {
+                remember(song,hit);
+                Xp.log(TAG + " restored saved song cover " + hit.getWidth() + "x" + hit.getHeight());
+            }
+            return hit;
+        } catch (RuntimeException | OutOfMemoryError e) { Xp.w(TAG + " archive read: " + e); return null; }
+    }
+    static Bitmap firstCover(Context ctx, Source s, Bitmap session) {
+        if (s.song == null || BilibiliMediaPolicy.isBilibili(s.pkg)) return null;
+        Bitmap hit = saved(ctx,s.song);
+        if (hit != null) {
+            if (session != null && Math.max(hit.getWidth(),hit.getHeight()) < 1600
+                    && session.getWidth() > hit.getWidth() && session.getHeight() > hit.getHeight()) return null;
+            s.restored = true;
+            return hit;
+        }
+        // v1 was keyed by album. Only promote it after the current song's thumbnail agrees.
+        if (session == null || !ArtworkQuality.undersized(session.getWidth(),Main.sScreenW)) return null;
+        try {
+            File old = new ArtworkDiskCache(new File(ctx.getCacheDir(), "mc-hd-art-v1")).find(s.cacheKey());
+            if (old == null) return null;
+            Bitmap decoded = decode(old);
+            if (decoded == null) return null;
+            int[] thumb = grid(session);
+            if (thumb == null || validate(decoded,session.getWidth(),session.getHeight(),thumb,s) == null) {
+                decoded.recycle(); return null;
+            }
+            archive(ctx).write(s.song, out -> { java.nio.file.Files.copy(old.toPath(),out); return true; });
+            remember(s.song,decoded);
+            s.restored = true;
+            Xp.log(TAG + " migrated verified song cover for " + s.id);
+            return decoded;
+        } catch (IOException | RuntimeException | OutOfMemoryError e) { Xp.w(TAG + " migration: " + e); return null; }
+    }
+    static void save(Context ctx, Source s, Bitmap image) {
+        if (s.song == null || BilibiliMediaPolicy.isBilibili(s.pkg)) return;
+        try {
+            int side = Math.max(image.getWidth(),image.getHeight());
+            Bitmap sized = side <= 1600 ? image : Bitmap.createScaledBitmap(image,
+                    Math.max(1,(int)(1600L*image.getWidth()/side)), Math.max(1,(int)(1600L*image.getHeight()/side)),true);
+            Bitmap store = sized.getConfig() == Bitmap.Config.HARDWARE ? sized.copy(Bitmap.Config.ARGB_8888,false) : sized;
+            if (store == null) return;
+            archive(ctx).write(s.song, out -> store.compress(Bitmap.CompressFormat.PNG,100,out));
+            remember(s.song,store);
+            Xp.log(TAG + " saved song cover for " + s.id);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) { Xp.w(TAG + " archive write: " + e); }
     }
     private static boolean active(int gen, String track) {
         return Gen.live() && gen == Main.sPushGen && Main.sCoverMode && track.equals(Main.sTrackKey);
@@ -97,15 +152,7 @@ final class HdArtwork {
         String key = s.cacheKey() + '|' + s.id + '|' + s.uri + '|' + java.util.Arrays.hashCode(thumb);
         pending = () -> {
             if (!active(gen,track)) return;
-            Bitmap image = cached(s,w,h,thumb);
-            ArtworkDiskCache disk = null;
-            if (image == null) {
-                try {
-                    disk = new ArtworkDiskCache(new File(ctx.getCacheDir(), "mc-hd-art-v1"));
-                    image = readCached(disk,s,w,h,thumb);
-                } catch (RuntimeException e) { Xp.w(TAG + " cache read: " + e); }
-            }
-            if (!active(gen,track)) return;
+            Bitmap image = memory(s.song);
             boolean fetched = false;
             if (image == null) {
                 synchronized (HdArtwork.class) {
@@ -119,13 +166,7 @@ final class HdArtwork {
             }
             if (image != null) {
                 if (active(gen,track)) ready.accept(image);
-                if (fetched && disk != null) {
-                    Bitmap verified = image;
-                    try {
-                        disk.write(s.cacheKey(), out -> verified.compress(Bitmap.CompressFormat.PNG, 100, out));
-                        Xp.log(TAG + " cached on disk for " + s.id);
-                    } catch (IOException | RuntimeException e) { Xp.w(TAG + " cache write: " + e); }
-                }
+                if (fetched) save(ctx,s,image);
             } else synchronized (HdArtwork.class) {
                 if (!active(gen,track)) return;
                 missed.put(key, SystemClock.uptimeMillis() + 60_000);
@@ -145,23 +186,15 @@ final class HdArtwork {
             }
         });
     }
-    private static Bitmap readCached(ArtworkDiskCache disk, Source s, int w, int h, int[] thumb) {
-        File file = disk.find(s.cacheKey());
-        if (file == null) return null;
+    private static Bitmap decode(File file) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getPath(), bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || Math.max(bounds.outWidth, bounds.outHeight) > 1600) {
-            file.delete();
-            return null;
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || Math.max(bounds.outWidth,bounds.outHeight) > 1600) {
+            file.delete(); return null;
         }
-        if (!ArtworkQuality.improves(w,h,bounds.outWidth,bounds.outHeight)) return null;
-        Bitmap decoded = BitmapFactory.decodeFile(file.getPath());
-        if (decoded == null) { file.delete(); return null; }
-        Bitmap image = validate(decoded,w,h,thumb,s);
-        if (image == null) { decoded.recycle(); return null; }
-        file.setLastModified(System.currentTimeMillis());
-        Xp.log(TAG + " disk hit for " + s.id);
+        Bitmap image = BitmapFactory.decodeFile(file.getPath());
+        if (image == null) file.delete();
         return image;
     }
     private static Bitmap validate(Bitmap image, int w, int h, int[] thumb, Source s) {
@@ -178,7 +211,6 @@ final class HdArtwork {
             return null;
         }
         Xp.log(TAG + " verified " + image.getWidth() + "x" + image.getHeight() + " for " + s.id);
-        remember(s,image,candidate);
         return image;
     }
     private static Bitmap read(Context ctx, String raw) {
